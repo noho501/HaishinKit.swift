@@ -1,6 +1,11 @@
 # ``HaishinKit``
 This is the main module.
 
+@Metadata {
+    @PageImage(purpose: icon, source: "haishinkit-app-icon.png", alt: "HaishinKit app icon")
+    @PageImage(purpose: card, source: "haishinkit-card.svg", alt: "HaishinKit app icon")
+}
+
 ## 🔍 Overview
 Provides camera and microphone mixing functionality required for live streaming.  
 It also offers common processing across each module.
@@ -23,6 +28,12 @@ The following features are available:
     - Combines different microphone audio sources into a single audio stream source.  
 - Session  
   - Provides a unified API for protocols such as RTMP, SRT, WHEP, and WHIP.  
+
+## Topics
+
+### Example applications
+
+- <doc:macOS-debug-app>
 
 ## 📖 Usage
 ### Live Mixing
@@ -88,3 +99,13 @@ try session.connect {
 }
 ```
 
+## Topics
+
+### Migration
+
+- <doc:migration-guide>
+
+
+### Scenes
+
+- <doc:scene-files>

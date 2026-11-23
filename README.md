@@ -1,4 +1,4 @@
-# HaishinKit for iOS, macOS, tvOS, visionOS and [Android](https://github.com/HaishinKit/HaishinKit.kt).
+# 📡 [HaishinKit](https://haishinkit.com/) for iOS, macOS, tvOS, visionOS and [Android](https://github.com/HaishinKit/HaishinKit.kt).
 [![GitHub Stars](https://img.shields.io/github/stars/HaishinKit/HaishinKit.swift?style=social)](https://github.com/HaishinKit/HaishinKit.swift/stargazers)
 [![Release](https://img.shields.io/github/v/release/HaishinKit/HaishinKit.swift)](https://github.com/HaishinKit/HaishinKit.swift/releases/latest)
 [![Platform Compatibility](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2FHaishinKit%2FHaishinKit.swift%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/HaishinKit/HaishinKit.swift)
@@ -15,10 +15,13 @@ Do you need additional support? Technical support on Issues and Discussions is p
 Sponsor: [$50 per month](https://github.com/sponsors/shogo4405): Technical support via GitHub Issues/Discussions with priority response.
 
 ## 🎨 Features
+
+- **Optional AV1 codec (development)**: [AOMHaishinKit](AOMHaishinKit/Sources/Docs.docc/index.md) offers standalone software encoding/decoding and encoder statistics; transport integration is not included.
 - **Protocols** ✨Publish and playback feature are available [RTMP](RTMPHaishinKit/Sources/Docs.docc/index.md), [SRT](SRTHaishinKit/Sources/Docs.docc/index.md) and [WHEP/WHIP(alpha)](RTCHaishinKit/Sources/Docs.docc/index.md).
 - **Multi Camera access** ✨[Support multitasking camera access.](https://developer.apple.com/documentation/avkit/accessing-the-camera-while-multitasking-on-ipad)
 - **Multi Streaming** ✨Allowing live streaming to separate services. Views also support this, enabling the verification of raw video data.
 - **Strict Concurrency** ✨Supports Swift's Strict Concurrency compliance.
+- **Optional codecs (development)** [VPXHaishinKit](VPXHaishinKit/Sources/Docs.docc/index.md) provides standalone software VP8/VP9 conversion. Integration with streams is not included.
 - **Screen Capture** ✨Supports ReplayKit(iOS) and ScreenCaptureKit(macOS) api.
 - **Video mixing** ✨Possible to display any text or bitmap on a video during broadcasting or viewing. This allows for various applications such as watermarking and time display.
   |Publish|Playback|
@@ -28,15 +31,21 @@ Sponsor: [$50 per month](https://github.com/sponsors/shogo4405): Technical suppo
 ## 🌏 Requirements
 
 ### Development
+
 |Version|Xcode|Swift|
 |:----:|:----:|:----:|
-|2.2.0+|26.0+|6.0+|
-|2.1.0+|16.4+|6.0+|
+|2.3.0+|26.0+|6.0+|
+|2.2.x|26.0+|6.0+|
+|2.1.x|16.4+|6.0+|
+
+The package declares Swift tools version 6.0. CI uses Xcode 26.6 for testing and documentation builds.
 
 ### OS
-|iOS|tvOS|Mac Catalyst|macOS|visionOS|watchOS|
-|:-:|:-:|:-:|:-:|:-:|:-:|
-|15.0+|15.0+|15.0+|12.0+|1.3+|-|
+
+|Version|iOS|tvOS|Mac Catalyst|macOS|visionOS|watchOS|
+|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+|2.3.0+|15.0+|15.0+|15.0+|12.0+|1.3+|-|
+|2.2.x|15.0+|15.0+|15.0+|12.0+|1.0+|-|
 
 - The libsrt 1.5.7 dependency includes arm64 Mac Catalyst support. HaishinKit currently has a separate Mac Catalyst build issue in `TextScreenObject.swift` (`NSColor` is unavailable).
 
@@ -48,17 +57,17 @@ Sponsor: [$50 per month](https://github.com/sponsors/shogo4405): Technical suppo
 ### 🔧 Examples
 - Reference implementation app for live streaming `publish` and `playback`.
 - If an issue occurs, please check whether it also happens in the examples app.
+- [Apple TV studio](Examples/tvOS/README.md): Bonjour SRT send/receive, test signals, and Continuity Camera (tvOS 17+).
 
-#### Usage
+#### 🧭 Run
 
-You can verify by changing the URL of the following file.
-https://github.com/HaishinKit/HaishinKit.swift/blob/abf1883d25d0ba29e1d1d67ea9e3a3b5be61a196/Examples/Preference.swift#L1-L7
+Open the workspace and select an Example target. Use its connection settings where available; shared development defaults are in [Examples/Preference.swift](Examples/Preference.swift).
 
-#### Download
+#### 📥 Download
 ```sh
 git clone https://github.com/HaishinKit/HaishinKit.swift.git
 cd HaishinKit.swift
-open Examples/Examples.xcodeproj
+open Examples/Examples.xcworkspace
 ```
 
 ### 🔧 Installation
@@ -95,7 +104,7 @@ Please make sure to contains `Info.plist` the following values when accessing th
 
 ## 📃 Documentation
 - [API Documentation](https://docs.haishinkit.com/swift/latest/documentation/)
-- [Migration Guide](https://github.com/HaishinKit/HaishinKit.swift/wiki#-migration-guide)
+- [Migration Guide](HaishinKit/Sources/Docs.docc/migration-guide.md)
 
 ## 🌏 Related projects
 Project name    |Notes       |License
