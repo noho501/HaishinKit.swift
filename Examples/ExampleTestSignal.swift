@@ -6,7 +6,7 @@ import UIKit
 
 /// A deterministic 720p30 moving test image with 440/880 Hz stereo PCM.
 @MainActor
-final class TVTestSignal {
+final class ExampleTestSignal {
     private var task: Task<Void, Never>?
     private var pool: CVPixelBufferPool?
     private let width = 1280
@@ -70,22 +70,8 @@ final class TVTestSignal {
                 bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(image),
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
         else { return nil }
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: 1, y: -1)
-        let colors: [UIColor] = [.white, .yellow, .cyan, .green, .magenta, .red, .blue, .black]
-        for (index, color) in colors.enumerated() {
-            context.setFillColor(color.cgColor)
-            context.fill(CGRect(x: index * width / 8, y: 0, width: width / 8, height: height))
-        }
-        context.setFillColor(UIColor.black.withAlphaComponent(0.85).cgColor)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: 140))
-        context.setFillColor(UIColor.white.cgColor)
-        context.fill(CGRect(x: Int(frame * 9 % Int64(width - 24)), y: 150, width: 24, height: height - 160))
-        UIGraphicsPushContext(context)
-        ("HaishinKit  •  720p30  •  frame \(frame)\nStereo test tone: L 440 Hz / R 880 Hz" as NSString).draw(
-            in: CGRect(x: 30, y: 20, width: width - 60, height: 110),
-            withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: 30, weight: .medium), .foregroundColor: UIColor.white])
-        UIGraphicsPopContext()
+        TestSignalPattern.draw(in: context, width: width, height: height, frame: frame,
+            subtitle: "Stereo test tone: L 440 Hz / R 880 Hz")
         var description: CMVideoFormatDescription?
         guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: image, formatDescriptionOut: &description) == noErr,
             let description
@@ -100,53 +86,3 @@ final class TVTestSignal {
     }
 }
 
-/// Copies tap buffers before the input node can reuse their memory.
-@MainActor
-final class TVMicrophoneCapture {
-    private let engine = AVAudioEngine()
-    private var consumer: Task<Void, Never>?
-    private var hasTap = false
-
-    func start(mixer: MediaMixer) throws {
-        stop()
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw CocoaError(.fileReadUnknown) }
-        let buffers = AsyncStream<(AVAudioPCMBuffer, AVAudioTime)>.makeStream(bufferingPolicy: .bufferingNewest(4))
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, time in
-            guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return }
-            copy.frameLength = buffer.frameLength
-            let source = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
-            let target = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
-            for index in source.indices {
-                if let from = source[index].mData, let to = target[index].mData {
-                    memcpy(to, from, Int(min(source[index].mDataByteSize, target[index].mDataByteSize)))
-                }
-            }
-            buffers.continuation.yield((copy, time))
-        }
-        hasTap = true
-        consumer = Task {
-            for await (buffer, time) in buffers.stream {
-                guard !Task.isCancelled else { break }
-                await mixer.append(buffer, when: time)
-            }
-        }
-        do {
-            engine.prepare()
-            try engine.start()
-        } catch {
-            stop()
-            throw error
-        }
-    }
-    func stop() {
-        engine.stop()
-        if hasTap {
-            engine.inputNode.removeTap(onBus: 0)
-            hasTap = false
-        }
-        consumer?.cancel()
-        consumer = nil
-    }
-}

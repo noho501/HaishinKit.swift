@@ -1,19 +1,23 @@
 import AVFoundation
 import CoreImage
 import HaishinKit
+import LottieHaishinKit
 import SwiftUI
 
 struct StudioLayer: Codable, Identifiable, Equatable, Sendable {
     enum Kind: String, Codable, CaseIterable, Sendable {
-        case input, text, image, video, group, unsupported
+        case input, text, image, video, testSignal, webView, cat, group, unsupported
         var title: String {
             switch self {
-            case .input: "Capture input"
-            case .text: "Text"
-            case .image: "Image"
-            case .video: "Video"
-            case .group: "Group"
-            case .unsupported: "Unsupported object"
+            case .input: String(localized: "Capture input")
+            case .text: String(localized: "Text")
+            case .image: String(localized: "Image")
+            case .video: String(localized: "Video")
+            case .testSignal: String(localized: "Test signal")
+            case .webView: "WebView"
+            case .cat: String(localized: "8-bit Cat")
+            case .group: String(localized: "Group")
+            case .unsupported: String(localized: "Unsupported object")
             }
         }
         var symbol: String {
@@ -22,6 +26,9 @@ struct StudioLayer: Codable, Identifiable, Equatable, Sendable {
             case .text: "textformat"
             case .image: "photo"
             case .video: "film"
+            case .testSignal: "tv"
+            case .webView: "globe"
+            case .cat: "play.rectangle.on.rectangle"
             case .group: "square.stack.3d.up"
             case .unsupported: "eye.slash"
             }
@@ -35,12 +42,66 @@ struct StudioLayer: Codable, Identifiable, Equatable, Sendable {
     var width: Double = 320
     var height: Double = 180
     var visible = true
-    var text = "New text"
+    var text = String(localized: "New text")
     var fontSize: Double = 40
     var color = "#FFFFFFFF"
     var media: String?
     var snapshotData: Data?
     var absoluteLayout: Bool?
+    var imageAspectRatioLocked: Bool?
+    var webURL: String?
+    var webHTML: String?
+    var webFrameRate: Int?
+
+    var webPageSettings: StudioWebPageSettings {
+        get {
+            let elements = snapshotData.flatMap { try? JSONDecoder().decode(ScreenObjectSnapshot.self, from: $0).elements } ?? [:]
+            return StudioWebPageSettings(url: webURL ?? elements["url"] ?? "", html: webHTML ?? elements["html"] ?? "", frameRate: webFrameRate ?? Int(elements["frameRate"] ?? "15") ?? 15)
+        }
+        set {
+            webURL = newValue.url
+            webHTML = newValue.html
+            webFrameRate = newValue.frameRate
+        }
+    }
+
+    var keepsImageAspectRatio: Bool { kind == .image && (imageAspectRatioLocked ?? true) }
+
+    // Page edits must not discard a layout draft or let that draft restore old page content.
+    func preservingWebLayoutDraft(_ draft: StudioLayer?, comparedTo baseline: StudioLayer?) -> StudioLayer {
+        guard kind == .webView, let draft, let baseline, draft.id == id, baseline.id == id else { return self }
+        var result = self
+        if draft.name != baseline.name { result.name = draft.name }
+        if draft.x != baseline.x { result.x = draft.x }
+        if draft.y != baseline.y { result.y = draft.y }
+        if draft.width != baseline.width { result.width = draft.width }
+        if draft.height != baseline.height { result.height = draft.height }
+        return result
+    }
+}
+
+struct StudioWebPageSettings: Equatable, Sendable {
+    var url: String = ""
+    var html: String = ""
+    var frameRate: Int = 15
+
+    static let example = StudioWebPageSettings(html: """
+        <html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:0;background:#182632;color:white;font-family:system-ui;display:grid;place-items:center;height:100vh"><div style="text-align:center"><h1>HaishinKit</h1><p id="clock"></p></div><script>function tick(){document.getElementById('clock').textContent=new Date().toLocaleTimeString()}tick();setInterval(tick,1000)</script></body></html>
+        """
+    )
+
+    var validationMessage: String? {
+        if !(1...30).contains(frameRate) { return String(localized: "Use a frame rate between 1 and 30.") }
+        let address = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !address.isEmpty {
+            guard let parsed = URL(string: address), ["http", "https"].contains(parsed.scheme?.lowercased() ?? ""), parsed.host?.isEmpty == false else {
+                return String(localized: "Enter a valid HTTP or HTTPS URL.")
+            }
+        } else if html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return String(localized: "Enter a page URL or HTML.")
+        }
+        return nil
+    }
 }
 
 struct StudioScene: Codable, Identifiable, Equatable, Sendable {
@@ -53,9 +114,10 @@ struct StudioScene: Codable, Identifiable, Equatable, Sendable {
     var rootVisible: Bool?
     static func initial() -> Self {
         Self(
-            name: "Scene 1",
+            name: String(localized: "Scene 1"),
             layers: [
-                StudioLayer(kind: .input, name: "Capture input", x: 0, y: 0, width: 1280, height: 720)
+                StudioLayer(kind: .input, name: String(localized: "Capture input"), x: 0, y: 0, width: 1280, height: 720),
+                StudioLayer(kind: .cat, name: String(localized: "8-bit Cat"), x: 1056, y: 80, width: 200, height: 200)
             ])
     }
 }
@@ -69,8 +131,11 @@ private final class StudioSceneRenderer {
     private var effects: [String: VideoEffect] = [:]
     private var sceneVisible = true
     private var installedSceneID: String?
+    private var installRevision = 0
 
     func install(_ scene: StudioScene, mediaDirectory: URL, beforeCommit: (@Sendable () throws -> Void)? = nil) async throws {
+        installRevision += 1
+        let revision = installRevision
         try SceneFileDocument.validate(SceneSnapshotCodec.snapshot(scene), resources: [:], allowMissingResources: true)
         let screen = mixer.screen
         let assets = SceneFileRepository.mediaURL(id: scene.id, root: mediaDirectory)
@@ -93,11 +158,15 @@ private final class StudioSceneRenderer {
                     for node in Self.nodes(resolved) { replacementEffects[node.id] = effects[node.id] }
                     continue
                 }
-                guard let object = ScreenObjectFactory().make(resolved) else {
-                    throw SceneFileError(message: "Unsupported screen object: \(raw.type)")
+                guard let object = try await ExampleScreenObjectFactory.make(resolved) else {
+                    throw SceneFileError(message: String(localized: "Unsupported screen object: \(raw.type)"))
+                }
+                guard installRevision == revision else {
+                    Self.stopAssets(object, snapshot: resolved)
+                    throw CancellationError()
                 }
                 func validate(_ node: ScreenObjectSnapshot) throws {
-                    guard ["screen", "container", "video", "text", "image", "asset"].contains(node.type) else { return }
+                    guard ["screen", "container", "video", "text", "image", "asset", "testSignal"].contains(node.type) else { return }
                     if node.type == "image", (object.findById(node.id) as? ImageScreenObject)?.ciImage == nil {
                         throw CocoaError(.fileReadCorruptFile)
                     }
@@ -148,6 +217,11 @@ private final class StudioSceneRenderer {
         }
     }
 
+    func imageAspectRatio(id: String) -> Double? {
+        guard let image = objects[id] as? ImageScreenObject, let size = image.ciImage?.extent.size, size.width > 0, size.height > 0 else { return nil }
+        return size.width / size.height
+    }
+
     func update(_ layer: StudioLayer) async {
         guard let object = objects[layer.id] else { return }
         apply(layer, to: object)
@@ -156,6 +230,13 @@ private final class StudioSceneRenderer {
     private func apply(_ layer: StudioLayer, to object: ScreenObject) {
         object.isVisible = sceneVisible && layer.visible && layer.kind != .unsupported
         object.size = CGSize(width: layer.width, height: layer.height)
+        if layer.keepsImageAspectRatio, let image = object as? ImageScreenObject, let extent = image.ciImage?.extent,
+            extent.width > 0, extent.height > 0, layer.width > 0 || layer.height > 0 {
+            let widthScale = layer.width > 0 ? layer.width / extent.width : .infinity
+            let heightScale = layer.height > 0 ? layer.height / extent.height : .infinity
+            let scale = min(widthScale, heightScale, 8192 / max(extent.width, extent.height))
+            object.size = CGSize(width: extent.width * scale, height: extent.height * scale)
+        }
         if let node = try? SceneSnapshotCodec.node(layer) {
             object.horizontalAlignment = .init(rawValue: node.horizontalAlignment) ?? .left
             object.verticalAlignment = .init(rawValue: node.verticalAlignment) ?? .top
@@ -168,13 +249,24 @@ private final class StudioSceneRenderer {
                 "value": layer.text, "fontSize": String(layer.fontSize), "color": layer.color,
             ]
         }
+        if let web = object as? WebViewScreenObject {
+            let settings = layer.webPageSettings
+            let address = URL(string: settings.url)
+            if web.url != address { web.url = address }
+            if web.html != settings.html { web.html = settings.html }
+            web.frameRate = settings.frameRate
+        }
         object.invalidateLayout()
     }
 
-    func read(_ layers: [StudioLayer]) -> [StudioLayer] {
-        layers.compactMap { layer in
+    func read(_ scene: StudioScene) -> [StudioLayer] {
+        let updated = scene.layers.compactMap { layer -> StudioLayer? in
             guard let object = objects[layer.id] else { return layer }
-            guard object.parent != nil else { return nil }
+            guard object.parent != nil else {
+                Self.stopAssets(object, snapshot: ScreenObjectSnapshotFactory().make(object))
+                objects.removeValue(forKey: layer.id)
+                return nil
+            }
             if let previous = try? SceneSnapshotCodec.node(layer), !Self.captureIsValid(object, snapshot: previous) {
                 Self.restoreGeometry(object, snapshot: previous)
                 return layer
@@ -205,7 +297,20 @@ private final class StudioSceneRenderer {
                 updated.fontSize = Double(text.elements["fontSize"] ?? "40") ?? 40
                 updated.color = text.elements["color"] ?? "#FFFFFFFF"
             }
+            if let web = object as? WebViewScreenObject {
+                updated.webPageSettings = StudioWebPageSettings(url: web.url?.absoluteString ?? "", html: web.html, frameRate: web.frameRate)
+            }
             return updated
+        }
+        guard updated != scene.layers else { return updated }
+        var candidate = scene
+        candidate.layers = updated
+        do {
+            try SceneFileDocument.validate(SceneSnapshotCodec.snapshot(candidate), resources: [:], allowMissingResources: true)
+            return updated
+        } catch {
+            restoreGeometry(scene.layers)
+            return scene.layers
         }
     }
 
@@ -235,15 +340,27 @@ private final class StudioSceneRenderer {
         }
     }
 
+    func restoreGeometry(_ layers: [StudioLayer]) {
+        for layer in layers {
+            guard let object = objects[layer.id], let snapshot = try? SceneSnapshotCodec.node(layer) else { continue }
+            Self.restoreGeometry(object, snapshot: snapshot)
+        }
+    }
+
     private static func nodes(_ node: ScreenObjectSnapshot) -> [ScreenObjectSnapshot] {
         [node] + node.children.flatMap { nodes($0) }
     }
 
     private static func stopAssets(_ object: ScreenObject, snapshot: ScreenObjectSnapshot) {
-        for node in nodes(snapshot) { (object.findById(node.id) as? AssetScreenObject)?.cancelReading() }
+        for node in nodes(snapshot) {
+            (object.findById(node.id) as? AssetScreenObject)?.cancelReading()
+            (object.findById(node.id) as? LottieScreenObject)?.pause()
+            (object.findById(node.id) as? WebViewScreenObject)?.stop()
+        }
     }
 
     func suspend() {
+        installRevision += 1
         installedSceneID = nil
         objects.values.forEach { Self.stopAssets($0, snapshot: ScreenObjectSnapshotFactory().make($0)) }
     }
@@ -333,7 +450,7 @@ final class SceneEditorModel: ObservableObject {
             loadedFiles = true
         }
         do { try await renderer.install(scene, mediaDirectory: mediaDirectory) } catch {
-            errorMessage = "Could not restore this scene: \(error.localizedDescription)"
+            errorMessage = String(localized: "Could not restore this scene: \(error.localizedDescription)")
         }
         await save()
         busy = false
@@ -349,7 +466,7 @@ final class SceneEditorModel: ObservableObject {
     func synchronize() async {
         let id = selectedSceneID
         let current = scene.layers
-        let updated = await renderer.read(current)
+        let updated = await renderer.read(scene)
         guard !busy, selectedSceneID == id, current == scene.layers else { return }
         if current != updated {
             scenes[sceneIndex].layers = updated
@@ -397,7 +514,7 @@ final class SceneEditorModel: ObservableObject {
                     do {
                         let scene = try session.read(file, mediaDirectory: media)
                         guard !restored.contains(where: { $0.id == scene.id }) else {
-                            throw SceneFileError(message: "Duplicate scene identifier.")
+                            throw SceneFileError(message: String(localized: "Duplicate scene identifier."))
                         }
                         restored.append(scene)
                     } catch { failures.append(file.lastPathComponent + ": " + error.localizedDescription) }
@@ -411,12 +528,12 @@ final class SceneEditorModel: ObservableObject {
             }
             if !scenes.contains(where: { $0.id == selectedSceneID }) { selectedSceneID = scenes[0].id }
             if !result.1.isEmpty {
-                errorMessage = "Some scene files could not be opened. They were preserved.\n" + result.1.joined(separator: "\n")
+                errorMessage = String(localized: "Some scene files could not be opened. They were preserved.\n") + result.1.joined(separator: "\n")
             }
         } catch {
             scenes = [.initial()]
             selectedSceneID = scenes[0].id
-            errorMessage = "Could not read saved scenes: \(error.localizedDescription)"
+            errorMessage = String(localized: "Could not read saved scenes: \(error.localizedDescription)")
         }
     }
 
@@ -438,7 +555,7 @@ final class SceneEditorModel: ObservableObject {
     func selectScene(_ id: String) {
         guard id != selectedSceneID, let target = scenes.first(where: { $0.id == id }) else { return }
         perform {
-            self.scenes[self.sceneIndex].layers = await self.renderer.read(self.scene.layers)
+            self.scenes[self.sceneIndex].layers = await self.renderer.read(self.scene)
             try await self.renderer.install(target, mediaDirectory: self.mediaDirectory)
             self.selectedSceneID = id
             self.selectedObjectID = nil
@@ -447,10 +564,10 @@ final class SceneEditorModel: ObservableObject {
 
     func addScene(duplicate: Bool = false) {
         perform {
-            self.scenes[self.sceneIndex].layers = await self.renderer.read(self.scene.layers)
-            var scene = duplicate ? self.scene : StudioScene(name: "New scene", layers: [])
+            self.scenes[self.sceneIndex].layers = await self.renderer.read(self.scene)
+            var scene = duplicate ? self.scene : StudioScene(name: String(localized: "New scene"), layers: [])
             scene.id = UUID().uuidString
-            scene.name = duplicate ? scene.name + " copy" : "Scene \(self.scenes.count + 1)"
+            scene.name = duplicate ? String(localized: "\(scene.name) copy") : String(localized: "Scene \(self.scenes.count + 1)")
             var committed = false
             let createdID = scene.id
             defer { if !committed { try? FileManager.default.removeItem(at: SceneFileRepository.mediaURL(id: createdID, root: self.mediaDirectory)) } }
@@ -470,10 +587,32 @@ final class SceneEditorModel: ObservableObject {
         perform { self.scenes[self.sceneIndex].name = trimmed }
     }
 
+    func setCanvasSize(width: Int, height: Int) {
+        guard (1...8192).contains(width), (1...8192).contains(height) else { return }
+        perform {
+            var updated = self.scene
+            updated.layers = await self.renderer.read(updated)
+            let oldWidth = Double(updated.canvasWidth ?? 1280)
+            let oldHeight = Double(updated.canvasHeight ?? 720)
+            // Keep overlay coordinates; full-canvas capture follows the new canvas.
+            for index in updated.layers.indices where updated.layers[index].kind == .input {
+                if updated.layers[index].x == 0, updated.layers[index].y == 0,
+                    updated.layers[index].width == oldWidth, updated.layers[index].height == oldHeight {
+                    updated.layers[index].width = Double(width)
+                    updated.layers[index].height = Double(height)
+                }
+            }
+            updated.canvasWidth = width
+            updated.canvasHeight = height
+            try await self.renderer.install(updated, mediaDirectory: self.mediaDirectory)
+            self.scenes[self.sceneIndex] = updated
+        }
+    }
+
     func setSceneVisible(_ visible: Bool) {
         perform {
             var updated = self.scene
-            updated.layers = await self.renderer.read(updated.layers)
+            updated.layers = await self.renderer.read(updated)
             updated.rootVisible = visible
             try await self.renderer.install(updated, mediaDirectory: self.mediaDirectory)
             self.scenes[self.sceneIndex] = updated
@@ -483,7 +622,7 @@ final class SceneEditorModel: ObservableObject {
     func deleteScene() {
         guard scenes.count > 1 else { return }
         perform {
-            self.scenes[self.sceneIndex].layers = await self.renderer.read(self.scene.layers)
+            self.scenes[self.sceneIndex].layers = await self.renderer.read(self.scene)
             let oldID = self.selectedSceneID
             let next = self.scenes.first { $0.id != oldID }!
             let session = self.saveSession
@@ -505,12 +644,19 @@ final class SceneEditorModel: ObservableObject {
             var committed = false
             defer { if !committed, let importedFile { try? FileManager.default.removeItem(at: importedFile) } }
             switch kind {
-            case .input:
+            case .input, .testSignal:
                 layer.width = 640
                 layer.height = 360
+            case .webView:
+                layer.width = 640
+                layer.height = 360
+                layer.webPageSettings = .example
             case .text:
                 layer.width = 520
                 layer.height = 100
+            case .cat:
+                layer.width = 200
+                layer.height = 200
             case .group, .unsupported: return
             case .image, .video:
                 guard let file else { return }
@@ -522,12 +668,12 @@ final class SceneEditorModel: ObservableObject {
                 let filename = UUID().uuidString + "." + file.pathExtension
                 let destination = sceneMedia.appendingPathComponent(filename)
                 let existingResources = try SceneFileRepository.document(self.scene, mediaDirectory: self.mediaDirectory).resources
-                guard existingResources.count < 256 else { throw SceneFileError(message: "A scene supports at most 256 media files.") }
+                guard existingResources.count < 256 else { throw SceneFileError(message: String(localized: "A scene supports at most 256 media files.")) }
                 let existingBytes = existingResources.values.reduce(0) { $0 + $1.count }
                 try await Task.detached(priority: .userInitiated) {
                     let data = try Data(contentsOf: file, options: .mappedIfSafe)
                     guard data.count <= SceneFile.maximumResourceBytes - existingBytes else {
-                        throw SceneFileError(message: "Scene media exceeds 128 MB.")
+                        throw SceneFileError(message: String(localized: "Scene media exceeds 128 MB."))
                     }
                     try data.write(to: destination, options: .atomic)
                 }.value
@@ -561,7 +707,7 @@ final class SceneEditorModel: ObservableObject {
                 layer.height = sourceSize.height * scale
             }
             var updated = self.scene
-            updated.layers = await self.renderer.read(updated.layers)
+            updated.layers = await self.renderer.read(updated)
             updated.layers.append(layer)
             try await self.renderer.install(updated, mediaDirectory: self.mediaDirectory)
             self.scenes[self.sceneIndex] = updated
@@ -578,12 +724,41 @@ final class SceneEditorModel: ObservableObject {
         }
         guard !busy, let index = scene.layers.firstIndex(where: { $0.id == layer.id }) else { return }
         perform {
+            let previous = self.scene.layers[index]
+            if layer.keepsImageAspectRatio, let ratio = await self.renderer.imageAspectRatio(id: layer.id) {
+                if layer.width > 0, layer.width != previous.width, layer.height == previous.height { layer.height = layer.width / ratio }
+                else if layer.height > 0, layer.height != previous.height, layer.width == previous.width { layer.width = layer.height * ratio }
+            }
             var candidate = self.scene
             candidate.layers[index] = layer
             try SceneFileDocument.validate(SceneSnapshotCodec.snapshot(candidate), resources: [:], allowMissingResources: true)
             await self.renderer.update(layer)
             self.scenes[self.sceneIndex].layers[index] = layer
         }
+    }
+
+    @discardableResult
+    func updateWebPage(id: String, settings: StudioWebPageSettings) -> String? {
+        guard !busy, let index = scene.layers.firstIndex(where: { $0.id == id && $0.kind == .webView }) else {
+            return String(localized: "The scene changed. Reopen the page editor.")
+        }
+        let layer = scene.layers[index]
+        if let message = settings.validationMessage { return message }
+        var updated = layer
+        updated.webPageSettings = settings
+        var candidate = scene
+        candidate.layers[index] = updated
+        do {
+            let snapshot = try SceneSnapshotCodec.snapshot(candidate)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            guard try encoder.encode(snapshot).count <= 4 * 1024 * 1024 else {
+                return String(localized: "Scene JSON must be 4 MiB or smaller. Reduce the inline HTML.")
+            }
+            try SceneFileDocument.validate(snapshot, resources: [:], allowMissingResources: true)
+        } catch { return error.localizedDescription }
+        updateLayer(updated)
+        return nil
     }
 
     func removeLayer(_ id: String) {
@@ -595,7 +770,7 @@ final class SceneEditorModel: ObservableObject {
             guard let original = layers.first(where: { $0.id == id }) else { return }
             guard var copy = try? SceneSnapshotCodec.duplicate(original) else { return }
             copy.absoluteLayout = true
-            copy.name += " copy"
+            copy.name = String(localized: "\(copy.name) copy")
             copy.x = min(max(0, Double(self.scene.canvasWidth ?? 1280) - copy.width), copy.x + 24)
             copy.y = min(max(0, Double(self.scene.canvasHeight ?? 720) - copy.height), copy.y + 24)
             layers.append(copy)
@@ -614,7 +789,7 @@ final class SceneEditorModel: ObservableObject {
     private func changeLayers(_ action: @escaping (inout [StudioLayer]) -> Void) {
         perform {
             var updated = self.scene
-            updated.layers = await self.renderer.read(updated.layers)
+            updated.layers = await self.renderer.read(updated)
             action(&updated.layers)
             try await self.renderer.install(updated, mediaDirectory: self.mediaDirectory)
             self.scenes[self.sceneIndex] = updated
@@ -657,7 +832,7 @@ final class SceneEditorModel: ObservableObject {
                 try SceneFileRepository.materialize(document, mediaDirectory: media, id: id, sceneDirectory: directory)
             }.value
             reservedID = imported.id
-            self.scenes[self.sceneIndex].layers = await self.renderer.read(self.scene.layers)
+            self.scenes[self.sceneIndex].layers = await self.renderer.read(self.scene)
             try await self.renderer.install(imported, mediaDirectory: media)
             self.scenes.append(imported)
             committed = true

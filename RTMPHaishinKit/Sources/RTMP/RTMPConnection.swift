@@ -3,6 +3,7 @@ import Combine
 import Foundation
 import HaishinKit
 import Network
+import VideoToolbox
 
 // MARK: -
 /// The RTMPConnection class create a two-way RTMP connection.
@@ -36,8 +37,17 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
     public static let defaultWindowSizeS: Int64 = 250000
     /// The supported protocols are rtmp, rtmps, rtmpt and rtmps.
     public static let supportedProtocols: Set<String> = ["rtmp", "rtmps"]
-    /// The supported fourCcList.
-    public static let supportedFourCcList = [RTMPVideoFourCC.hevc.description, RTMPAudioFourCC.opus.description]
+    /// Default Enhanced RTMP FourCCs, including AV1/VP8/VP9 when a matching codec capability is available.
+    /// Read when creating a connection; register encoder factories before constructing the connection.
+    public static var supportedFourCcList: [String] {
+        var list = [RTMPVideoFourCC.hevc.description, RTMPAudioFourCC.opus.description]
+        let capabilities = VideoCodecRegistry.shared.availableCapabilities
+        for codec: VideoCodecType in [.av1, .vp8, .vp9] {
+            if capabilities.decoding.contains(codec) || capabilities.encoding.contains(codec),
+               let fourCC = RTMPVideoFourCC(rawValue: codec.rawValue) { list.append(fourCC.description) }
+        }
+        return list
+    }
     /// The default RTMP port is 1935.
     public static let defaultPort: Int = 1935
     /// The default RTMPS port is 443.
@@ -56,10 +66,22 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
     public static let supportedAudioFourCcInfoMap: AMFObject = [
         RTMPAudioFourCC.opus.description: FourCcInfoMask.canEncode.rawValue
     ]
-    /// The supported video fourCc Information.
-    public static let supportedVideoFourCcInfoMap: AMFObject = [
-        RTMPVideoFourCC.hevc.description: FourCcInfoMask.canDecode.rawValue | FourCcInfoMask.canEncode.rawValue
-    ]
+    /// Default Enhanced RTMP video capabilities: HEVC encode/decode, AV1/VP8/VP9 decoding when native hardware or a registered decoder is available,
+    /// and encoding for these formats when a factory is registered. Existing connections retain their initialized advertisement.
+    public static var supportedVideoFourCcInfoMap: AMFObject {
+        var map: AMFObject = [
+            RTMPVideoFourCC.hevc.description: FourCcInfoMask.canDecode.rawValue | FourCcInfoMask.canEncode.rawValue
+        ]
+        let capabilities = VideoCodecRegistry.shared.availableCapabilities
+        for codec: VideoCodecType in [.av1, .vp8, .vp9] {
+            guard let fourCC = RTMPVideoFourCC(rawValue: codec.rawValue) else { continue }
+            var mask = 0
+            if capabilities.decoding.contains(codec) { mask |= FourCcInfoMask.canDecode.rawValue }
+            if capabilities.encoding.contains(codec) { mask |= FourCcInfoMask.canEncode.rawValue }
+            if mask != 0 { map[fourCC.description] = mask }
+        }
+        return map
+    }
     private static let connectTransactionId = 1
 
     /**

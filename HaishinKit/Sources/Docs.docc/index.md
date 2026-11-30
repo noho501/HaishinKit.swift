@@ -14,6 +14,7 @@ It also offers common processing across each module.
 | Module | Description |
 |:-|:-|
 | HaishinKit | This module. |
+| LottieHaishinKit | Optional Lottie animation screen objects. |
 | RTMPHaishinKit | Provides the RTMP protocol stack. |
 | SRTHaishinKit | Provides the SRT protocol stack. |
 | RTCHaishinKit | Provides the WebRTC WHEP/WHIP protocol stack. Currently in alpha. |
@@ -28,12 +29,6 @@ The following features are available:
     - Combines different microphone audio sources into a single audio stream source.  
 - Session  
   - Provides a unified API for protocols such as RTMP, SRT, WHEP, and WHIP.  
-
-## Topics
-
-### Example applications
-
-- <doc:macOS-debug-app>
 
 ## 📖 Usage
 ### Live Mixing
@@ -101,6 +96,23 @@ try session.connect {
 
 ## Topics
 
+### Compatibility reports
+
+- <doc:streaming-compatibility>
+
+### Codec capabilities
+
+- <doc:av1-playback>
+- <doc:video-codec-registration>
+
+### Example applications
+
+- <doc:macOS-debug-app>
+- <doc:ios-screen-sharing>
+- <doc:ios-example-language>
+- <doc:codec-support>
+- <doc:visionos-studio>
+
 ### Migration
 
 - <doc:migration-guide>
@@ -109,3 +121,5 @@ try session.connect {
 ### Scenes
 
 - <doc:scene-files>
+- <doc:test-signal>
+- <doc:web-view-screen-object>

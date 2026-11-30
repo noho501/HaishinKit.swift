@@ -6,27 +6,33 @@
 [![GitHub license](https://img.shields.io/badge/License-BSD%203--Clause-blue.svg)](https://raw.githubusercontent.com/HaishinKit/HaishinKit.swift/master/LICENSE.md)
 [![GitHub Sponsor](https://img.shields.io/static/v1?label=Sponsor&message=%E2%9D%A4&logo=GitHub&color=ff69b4)](https://github.com/sponsors/shogo4405)
 
-* Camera and Microphone streaming library via RTMP and SRT for iOS, macOS, tvOS and visionOS.
-* 10th Anniversary🎖️In development for 10 years, with 2,778 commits and 163 releases. Thank you. Since Aug 2, 2015.
+A Swift SDK for capturing, composing, publishing, and playing live audio and video
+on iOS, macOS, tvOS, and visionOS. In development since 2015.
 
 ## 💖 Sponsors
-Do you need additional support? Technical support on Issues and Discussions is provided only to contributors and academic researchers of HaishinKit. By becoming a sponsor, I can provide the support you need.
 
-Sponsor: [$50 per month](https://github.com/sponsors/shogo4405): Technical support via GitHub Issues/Discussions with priority response.
+See the [support guide](https://github.com/HaishinKit/.github/blob/main/SUPPORT.md) for bug reports, questions, and paid development.
+[GitHub Sponsors](https://github.com/sponsors/shogo4405) lists current sponsorship benefits and helps fund
+maintenance and streaming compatibility testing.
+
+## Start here: stream from an iPhone over RTMPS
+
+1. **Check your setup.** HaishinKit 2.3.x requires iOS 15 or later and Xcode 26 or later. See the [requirements](#-requirements) for other platforms and versions.
+2. **Try the iOS example.** Check out [release 2.3.2](https://github.com/HaishinKit/HaishinKit.swift/releases/tag/2.3.2), open `Examples/Examples.xcworkspace`, and run the `Example iOS` scheme on an iPhone running iOS 16 or later. If Xcode reports a signing error, choose your own team and a unique bundle identifier in **Signing & Capabilities**. In the example, enter your provider's `rtmps://` ingest URL in **URL** and the stream key in **Name**. If the URL already includes the key, leave **Name** empty.
+3. **Add it to your app.** Use [Swift Package Manager](#-installation) and add the `HaishinKit` and `RTMPHaishinKit` products to your app target. See the [RTMP publish example for 2.3.2](https://github.com/HaishinKit/HaishinKit.swift/blob/2.3.2/RTMPHaishinKit/Sources/Docs.docc/index.md#publish) and the [camera and microphone prerequisites](#-prerequisites).
+
+**What has been tested?** The [streaming compatibility report](https://docs.haishinkit.com/swift/latest/documentation/haishinkit/streaming-compatibility/) records the SDK revision, test setup, and whether the receiver decoded video and audio. The Cloudflare Stream RTMPS-to-HLS result comes from a short macOS test, not an iPhone test or a reconnect test.
 
 ## 🎨 Features
 
-- **Optional AV1 codec (development)**: [AOMHaishinKit](AOMHaishinKit/Sources/Docs.docc/index.md) offers standalone software encoding/decoding and encoder statistics; transport integration is not included.
+- **Optional AV1 codec (development)**: [AOMHaishinKit](AOMHaishinKit/Sources/Docs.docc/index.md) offers standalone software encoding/decoding and encoder statistics. Register its factory for [Enhanced RTMP publishing and software playback fallback](https://docs.haishinkit.com/swift/latest/documentation/rtmphaishinkit/av1-publishing) (8-bit SDR).
 - **Protocols** ✨Publish and playback feature are available [RTMP](RTMPHaishinKit/Sources/Docs.docc/index.md), [SRT](SRTHaishinKit/Sources/Docs.docc/index.md) and [WHEP/WHIP(alpha)](RTCHaishinKit/Sources/Docs.docc/index.md).
 - **Multi Camera access** ✨[Support multitasking camera access.](https://developer.apple.com/documentation/avkit/accessing-the-camera-while-multitasking-on-ipad)
 - **Multi Streaming** ✨Allowing live streaming to separate services. Views also support this, enabling the verification of raw video data.
 - **Strict Concurrency** ✨Supports Swift's Strict Concurrency compliance.
-- **Optional codecs (development)** [VPXHaishinKit](VPXHaishinKit/Sources/Docs.docc/index.md) provides standalone software VP8/VP9 conversion. Integration with streams is not included.
+- **Optional codecs (development)** [VPXHaishinKit](VPXHaishinKit/Sources/Docs.docc/index.md) provides software VP8/VP9 conversion and [registered Enhanced RTMP publishing/playback](https://docs.haishinkit.com/swift/latest/documentation/rtmphaishinkit/vpx-streaming) (8-bit SDR).
 - **Screen Capture** ✨Supports ReplayKit(iOS) and ScreenCaptureKit(macOS) api.
 - **Video mixing** ✨Possible to display any text or bitmap on a video during broadcasting or viewing. This allows for various applications such as watermarking and time display.
-  |Publish|Playback|
-  |:---:|:---:|
-  |<img width="961" alt="" src="https://github.com/user-attachments/assets/aaf6c06f-d2de-43c1-a435-90907f370977">|<img width="849" alt="" src="https://github.com/user-attachments/assets/0a07b418-aa56-41cb-8e6d-e12596b25ae8">|
 
 ## 🌏 Requirements
 
@@ -38,7 +44,7 @@ Sponsor: [$50 per month](https://github.com/sponsors/shogo4405): Technical suppo
 |2.2.x|26.0+|6.0+|
 |2.1.x|16.4+|6.0+|
 
-The package declares Swift tools version 6.0. CI uses Xcode 26.6 for testing and documentation builds.
+The package declares Swift tools version 6.0. The review and release workflows on `main` use the repository’s [pinned Xcode version](https://github.com/HaishinKit/HaishinKit.swift/blob/main/.xcode-version).
 
 ### OS
 
@@ -57,7 +63,14 @@ The package declares Swift tools version 6.0. CI uses Xcode 26.6 for testing and
 ### 🔧 Examples
 - Reference implementation app for live streaming `publish` and `playback`.
 - If an issue occurs, please check whether it also happens in the examples app.
+- [System codec inspector](HaishinKit/Sources/Docs.docc/codec-support.md): VideoToolbox and AudioConverter reports in the iOS, macOS, tvOS and visionOS samples.
 - [Apple TV studio](Examples/tvOS/README.md): Bonjour SRT send/receive, test signals, and Continuity Camera (tvOS 17+).
+
+The macOS example below publishes a test-signal ScreenObject and receives it over SRT, without a camera.
+
+| Publish (macOS) | Playback (macOS) |
+|:---:|:---:|
+| <img width="640" alt="macOS Publish showing a test-signal ScreenObject, scene controls, and MediaMixer settings during SRT streaming" src=".github/images/macos-publish.png"> | <img width="640" alt="macOS Playback receiving the test signal over SRT with receive statistics" src=".github/images/macos-playback.png"> |
 
 #### 🧭 Run
 
@@ -105,6 +118,7 @@ Please make sure to contains `Info.plist` the following values when accessing th
 ## 📃 Documentation
 - [API Documentation](https://docs.haishinkit.com/swift/latest/documentation/)
 - [Migration Guide](HaishinKit/Sources/Docs.docc/migration-guide.md)
+- [Streaming compatibility report](https://docs.haishinkit.com/swift/latest/documentation/haishinkit/streaming-compatibility/)
 
 ## 🌏 Related projects
 Project name    |Notes       |License

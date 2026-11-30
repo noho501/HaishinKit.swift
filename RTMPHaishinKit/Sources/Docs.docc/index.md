@@ -7,14 +7,14 @@ This module supports the RTMP protocol.
 }
 
 ## 🔍 Overview
-RTMPHaishinKit is RTMP protocols stack in Swift. 
+RTMPHaishinKit implements the RTMP protocol.
 
 ## 🎨 Features
 - [x] FMLE-compatible Authentication
 - [x] Publish
-  - H264, HEVC, AAC and OPUS support.
+  - H264, HEVC, AV1/VP8/VP9 (registered encoders or external compressed samples), AAC and OPUS support.
 - [x] Playback
-  - H264, HEVC and AAC support.
+  - H264, HEVC, AV1 (VideoToolbox hardware decoding or registered software fallback), VP8/VP9 (registered VPX), and AAC support. AOM and VPX support 8-bit SDR.
 - [ ] Action Message Format
   - [x] AMF0
   - [ ] AMF3
@@ -24,6 +24,8 @@ RTMPHaishinKit is RTMP protocols stack in Swift.
 - [x] [Enhanced RTMP](E-RTMP.md)
 
 ## 📓 Usage
+See <doc:av1-publishing> for registered AV1 and <doc:vpx-streaming> for registered VP8/VP9 publishing and playback.
+
 ### Publish
 ```swift
 let mixer = MediaMixer()

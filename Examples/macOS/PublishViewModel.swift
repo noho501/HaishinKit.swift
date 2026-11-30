@@ -12,11 +12,15 @@ final class PublishViewModel: ObservableObject {
     @Published var outputResolution: OutputResolution = .hd720
     @Published var outputCodec: OutputVideoCodec = .h264
     @Published var useHardwareEncoder = true
+    @Published private(set) var mixerDynamicRangeMode: DynamicRangeMode = .sdr
+    @Published private(set) var isChangingDynamicRange = false
+    @Published private(set) var dynamicRangeIssue: String?
     @Published private(set) var networkReport: NetworkMonitorReport?
     @Published private(set) var measuredFPS: UInt16?
     @Published private(set) var activeEncodingDescription: String?
     @Published private(set) var captureIsStarting = true
     @Published private(set) var captureIssue: String?
+    @Published var mixerFPS: FPS = .fps30
     @Published var currentFPS: FPS = .fps30
     @Published var visualEffectItem: VideoEffectItem = .none
     @Published private(set) var error: Error?
@@ -34,9 +38,33 @@ final class PublishViewModel: ObservableObject {
     private var shutdownTask: Task<Void, Never>?
     private var session: (any StreamSession)?
     private var currentPosition: AVCaptureDevice.Position = .back
+    let preview = PreviewController()
+
+    var encodingConfigurationIssue: String? {
+        guard mixerDynamicRangeMode != outputCodec.dynamicRangeMode else { return nil }
+        return mixerDynamicRangeMode == .hdr
+            ? String(localized: "Select HEVC Main10 (HDR), or turn off Mixer HDR before publishing.")
+            : String(localized: "Turn on Mixer HDR to publish with HEVC Main10 (HDR).")
+    }
+
+    func setMixerDynamicRangeMode(_ mode: DynamicRangeMode) {
+        guard !isBusy, readyState == .closed, !captureIsStarting, !isChangingDynamicRange else { return }
+        isChangingDynamicRange = true
+        dynamicRangeIssue = nil
+        Task {
+            defer { isChangingDynamicRange = false }
+            do {
+                try await mixer.setDynamicRangeMode(mode)
+                mixerDynamicRangeMode = await mixer.dynamicRangeMode
+                preview.dynamicRangeMode = mixerDynamicRangeMode
+            } catch {
+                dynamicRangeIssue = String(localized: "Couldn't change Mixer HDR: \(error.localizedDescription)")
+            }
+        }
+    }
 
     func startPublishing(_ preference: PreferenceViewModel) {
-        guard !isBusy, readyState == .closed else { return }
+        guard !isBusy, !isChangingDynamicRange, readyState == .closed, encodingConfigurationIssue == nil else { return }
         isBusy = true
         publishingTask = Task {
             defer { isBusy = false }
@@ -48,8 +76,7 @@ final class PublishViewModel: ObservableObject {
             measuredFPS = nil
             activeEncodingDescription = nil
             session = nil
-            await makeSession(preference)
-            guard let session, !Task.isCancelled else { return }
+            guard await makeSession(preference), let session, !Task.isCancelled else { return }
             do {
                 try await session.connect {
                     Task { @MainActor in
@@ -79,14 +106,14 @@ final class PublishViewModel: ObservableObject {
         }
     }
 
-    func makeSession(_ preference: PreferenceViewModel) async {
+    func makeSession(_ preference: PreferenceViewModel) async -> Bool {
         // Make session.
         do {
             session = try await StreamSessionBuilderFactory.shared.make(preference.makeURL())
                 .setMode(.publish)
                 .build()
             guard let session else {
-                return
+                return false
             }
             await mixer.addOutput(session.stream)
             let telemetry = PublishTelemetry()
@@ -111,6 +138,7 @@ final class PublishViewModel: ObservableObject {
         } catch {
             self.error = error
             isShowError = true
+            return false
         }
         do {
             if let session {
@@ -121,6 +149,7 @@ final class PublishViewModel: ObservableObject {
         } catch {
             self.error = error
             isShowError = true
+            return false
         }
         do {
             if let session {
@@ -128,8 +157,9 @@ final class PublishViewModel: ObservableObject {
                 video.bitRate = videoBitRate
                 video.videoSize = outputResolution.size
                 video.profileLevel = outputCodec.profileLevel
-                video.expectedFrameRate = currentFPS.frameRate
+                video.expectedFrameRate = mixerFPS.frameRate
                 video.isHardwareAcceleratedEnabled = useHardwareEncoder
+                outputCodec.softwareCodec.apply(to: &video)
                 try await session.stream.setVideoSettings(video)
                 let audio = await session.stream.audioSettings
                 activeEncodingDescription = "\(outputResolution.rawValue) · \(outputCodec.rawValue) · \(String(describing: audio.format).uppercased()) \(audio.bitRate / 1000) kbps"
@@ -137,7 +167,9 @@ final class PublishViewModel: ObservableObject {
         } catch {
             self.error = error
             isShowError = true
+            return false
         }
+        return true
     }
 
     func startRunning(_ preference: PreferenceViewModel) {
@@ -149,6 +181,9 @@ final class PublishViewModel: ObservableObject {
             defer { captureIsStarting = false }
             captureIssue = await MacCaptureCoordinator.shared.activate(mixer, frameRate: currentFPS.frameRate, useAudioEngine: preference.audioCaptureMode == .audioEngine, microphoneEnabled: UserDefaults.standard.bool(forKey: "macos.capture.microphoneEnabled"))
             guard !Task.isCancelled else { return }
+            await configureCaptureFrameRate(currentFPS.frameRate)
+            try? await mixer.setFrameRate(mixerFPS.frameRate)
+            await mixer.addOutput(preview)
             await sceneEditor.start()
         }
     }
@@ -169,6 +204,7 @@ final class PublishViewModel: ObservableObject {
     }
 
     func stopRunning() {
+        preview.closeFloatingPreview()
 
         startupTask?.cancel()
         publishingTask?.cancel()
@@ -181,6 +217,7 @@ final class PublishViewModel: ObservableObject {
             telemetryTask = nil
             networkReport = nil
             measuredFPS = nil
+            await mixer.removeOutput(preview)
             await sceneEditor.stop()
             await screenCapture.stop(restoreCamera: false)
             try? await session?.close()
@@ -197,38 +234,33 @@ final class PublishViewModel: ObservableObject {
         sceneEditor.setEffect(videoEffect)
     }
 
-    func setFrameRate(_ fps: Float64) {
-        screenCapture.setFrameRate(Int(fps))
+    func setMixerFrameRate(_ fps: Float64) {
         Task {
             do {
-                // Sets to input frameRate.
-                try? await mixer.configuration(video: 0) { video in
-                    do {
-                        try video.setFrameRate(fps)
-                    } catch {
-                        logger.error(error)
-                    }
-                }
-                try? await mixer.configuration(video: 1) { video in
-                    do {
-                        try video.setFrameRate(fps)
-                    } catch {
-                        logger.error(error)
-                    }
-                }
-                // Sets to output frameRate.
                 try await mixer.setFrameRate(fps)
+                if let session {
+                    var video = await session.stream.videoSettings
+                    video.expectedFrameRate = fps
+                    try await session.stream.setVideoSettings(video)
+                }
             } catch {
-                logger.error(error)
+                self.error = error
+                isShowError = true
             }
         }
     }
-}
 
-extension PublishViewModel: MTHKViewRepresentable.PreviewSource {
-    nonisolated func connect(to view: HaishinKit.MTHKView) {
-        Task {
-            await mixer.addOutput(view)
+    func setFrameRate(_ fps: Float64) {
+        Task { await configureCaptureFrameRate(fps) }
+    }
+
+    private func configureCaptureFrameRate(_ fps: Float64) async {
+        screenCapture.setFrameRate(Int(fps))
+        for track: UInt8 in [0, 1] {
+            try? await mixer.configuration(video: track) { video in
+                do { try video.setFrameRate(fps) }
+                catch { logger.error(error) }
+            }
         }
     }
 }

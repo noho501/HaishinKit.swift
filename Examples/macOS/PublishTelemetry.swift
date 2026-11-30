@@ -19,12 +19,30 @@ enum OutputResolution: String, CaseIterable, Identifiable {
 enum OutputVideoCodec: String, CaseIterable, Identifiable {
     case h264 = "H.264"
     case hevc = "HEVC"
+    case hevcMain10 = "HEVC Main10 (HDR)"
+    case av1 = "AV1 (AOM)"
+    case vp8 = "VP8 (VPX)"
+    case vp9 = "VP9 (VPX)"
     var id: Self { self }
     var profileLevel: String {
         switch self {
-        case .h264: return kVTProfileLevel_H264_Main_AutoLevel as String
+        case .h264, .av1, .vp8, .vp9: return kVTProfileLevel_H264_Main_AutoLevel as String
         case .hevc: return kVTProfileLevel_HEVC_Main_AutoLevel as String
+        case .hevcMain10: return kVTProfileLevel_HEVC_Main10_AutoLevel as String
         }
+    }
+
+    var softwareCodec: SampleSoftwareVideoCodec {
+        switch self {
+        case .av1: return .av1
+        case .vp8: return .vp8
+        case .vp9: return .vp9
+        default: return .system
+        }
+    }
+
+    var dynamicRangeMode: DynamicRangeMode {
+        self == .hevcMain10 ? .hdr : .sdr
     }
 }
 
@@ -51,7 +69,7 @@ struct PublishMetricsPanel: View {
                 HStack(spacing: 24) { metrics }
                 VStack(alignment: .leading, spacing: 12) { metrics }
             }
-            Text(model.activeEncodingDescription ?? "Encoder settings below apply when you start publishing.")
+            Text(model.activeEncodingDescription ?? String(localized: "Encoder settings below apply when you start publishing."))
                 .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         }
         .padding(16)
@@ -60,10 +78,10 @@ struct PublishMetricsPanel: View {
     }
 
     @ViewBuilder private var metrics: some View {
-        metric("Measured TX", model.networkReport.map { "\($0.currentBytesOutPerSecond * 8 / 1000) kbps" } ?? "—")
-        metric("Target video", "\(model.videoBitRate / 1000) kbps")
-        metric("Output FPS", model.measuredFPS.map { String($0) } ?? "—")
-        metric("Send queue", model.networkReport.map { "\($0.currentQueueBytesOut / 1024) KB" } ?? "—")
+        metric(String(localized: "Measured TX"), model.networkReport.map { "\($0.currentBytesOutPerSecond * 8 / 1000) kbps" } ?? "—")
+        metric(String(localized: "Target video"), "\(model.videoBitRate / 1000) kbps")
+        metric(String(localized: "Output FPS"), model.measuredFPS.map { String($0) } ?? "—")
+        metric(String(localized: "Send queue"), model.networkReport.map { "\($0.currentQueueBytesOut / 1024) KB" } ?? "—")
     }
 
     private func metric(_ title: String, _ value: String) -> some View {

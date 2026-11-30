@@ -1,12 +1,18 @@
 # ``VPXHaishinKit``
 
-Standalone software VP8 and VP9 encoding and decoding for Apple platforms.
+Standalone software VP8 and VP9 encoding and decoding.
+@Metadata {
+    @PageImage(purpose: icon, source: "vpxhaishinkit-icon.png", alt: "Stacked video frames for VP8 and VP9")
+    @PageImage(purpose: card, source: "vpxhaishinkit-card.png", alt: "Stacked video frames for VP8 and VP9")
+}
 
-This optional product exposes ``VPXVideoEncoder``, ``VPXVideoDecoder``, and
-``VPXVideoCodecSettings`` without depending on the `HaishinKit` target. Applications
-such as VQMetrix can call it directly. The existing `VideoCodec`, codec registration,
-MediaMixer, and RTC/RTMP/SRT pipelines are unchanged; importing this product does not
-add VP8/VP9 transport support.
+This optional product retains its standalone encoder/decoder API and adds
+``VPXVideoCodecFactory`` for application-wide registration with the common `VideoCodecConvertible` interface.
+The optional product depends on HaishinKit; the core target does not depend on the native codec.
+Register the factory for [Enhanced RTMP publishing and playback](https://docs.haishinkit.com/swift/latest/documentation/rtmphaishinkit/vpx-streaming).
+RTCHaishinKit also supports VP8/VP9 over RTP for WHIP/WHEP after factory registration. SRT support is unchanged.
+See [video codec registration](https://docs.haishinkit.com/swift/latest/documentation/haishinkit/video-codec-registration)
+for lifecycle, internal selection and input conversion.
 
 ## Installation
 
@@ -81,13 +87,28 @@ new encoder/decoder instances to restart.
 The decoder consumes raw compressed VP8/VP9 samples with a matching format description,
 and returns NV12 frames with the packet PTS/duration and decoded full/video range.
 The caller must demultiplex a container and supply packet timing; this module does not
-read/write MP4, IVF, or WebM files, nor add RTP/Enhanced RTMP/TS framing.
-Only decoded pixel range is signaled here; interpreting and attaching container colorimetry remains the caller’s responsibility.
+read/write MP4, IVF, or WebM files, nor add RTP/TS framing. RTMPHaishinKit supplies Enhanced RTMP framing when these codecs are selected.
+Recognized SDR colorimetry is retained as described below; other container metadata remains the caller’s responsibility.
 
 Encoding and decoding follow the package's existing platform minimums; this module
-does not depend on VideoToolbox pixel transfer. The libvpx 1.17.0 artifact supports arm64, including Apple silicon
+does not require VideoToolbox pixel transfer for standalone encoders or matching I420 input. Registered adapters use pixel transfer for conversion and scaling on iOS/tvOS 16 and later and macOS 12 and later; iOS/tvOS 15 require matching I420 input. The libvpx artifact supports arm64, including Apple silicon
 simulators; it does not include Intel slices. Preserve the libvpx LICENSE and PATENTS
 notices from libvpx-xcframework when distributing an app.
+
+## SDR color metadata
+
+Decoded images and their output format descriptions retain recognized SDR color primaries,
+transfer function and YCbCr matrix from the compressed sample's format description.
+Recognized Core Media extensions take precedence per field; version-1 `vpcC` values provide the next source.
+Missing fields may then use unambiguous VP9 bitstream signals. BT.601 alone supplies only its matrix;
+Bare VP9 BT.2020 supplies only primaries: it identifies neither a transfer curve nor constant/nonconstant luminance. Values remain unset when no recognized source
+supplies them, rather than guessing from resolution or codec. Each output is updated independently, clearing
+prior color/gamma tags when no current recognized source supplies them. A valid GammaLevel accompanies
+UseGamma; an invalid or missing explicit gamma exponent does not invent a transfer curve. H.273 gamma 2.2/2.8 code points retain their exponent, and equivalent PAL/SMPTE primaries and matrix codes use the corresponding Core Video constants.
+
+This copies metadata without converting pixel values. The decoder's native full/video pixel range
+is unchanged. It does not enable HDR, high-bit-depth output, tone mapping or full-range VP8 RTMP
+playback. Other container metadata remains the caller's responsibility.
 
 ## Encoder statistics
 
@@ -113,7 +134,7 @@ reset by settings updates. Snapshots are Codable and Sendable.
 Run `swift test --filter VPXVideoCodecTests` for both codec round trips, owned outputs,
 keyframe timing, settings updates, unsupported input/dimension rejection, malformed packets, and lifecycle checks.
 `swift run --package-path VPXHaishinKit/Tests/Consumer Consumer` exercises a separate
-SwiftPM consumer importing only the public VPX API, without linking the HaishinKit core.
+SwiftPM consumer importing only the public VPX API, through the public standalone API. The optional module depends on HaishinKit; the core does not depend on libvpx.
 
 The published libvpx 1.17.0 artifact includes embedded DWARF debug information in its static libraries. Retain the final app archive and matching app dSYM for symbolication.
 

@@ -103,6 +103,13 @@ final class PublishViewModel: ObservableObject {
             guard let session else {
                 return
             }
+            do {
+                try await preference.prepareSoftwareVideoForPublishing(session.stream, dynamicRange: mixer.dynamicRangeMode)
+            } catch {
+                self.error = error
+                return
+            }
+
             stats.removeAll()
 
             let recorder = StreamRecorder()
@@ -365,6 +372,7 @@ final class PublishViewModel: ObservableObject {
                 } else {
                     try await mixer.setDynamicRangeMode(.sdr)
                 }
+                (mtView as? MTHKView)?.setDynamicRangeMode(await mixer.dynamicRangeMode)
             } catch {
                 logger.info(error)
             }
@@ -401,12 +409,18 @@ final class PublishViewModel: ObservableObject {
         screen.size = .init(width: 720, height: 1280)
         screen.backgroundColor = UIColor.black.cgColor
         let id = "example-overlay-text"
-        guard screen.findById(id) == nil else { return }
-        let text = TextScreenObject(id: id)
-        text.string = "Hello World!"
-        text.horizontalAlignment = .center
-        text.layoutMargin.top = 160
-        try? screen.addChild(text)
+        if screen.findById(id) == nil {
+            let text = TextScreenObject(id: id)
+            text.string = "Hello World!"
+            text.horizontalAlignment = .center
+            text.layoutMargin.top = 160
+            try? screen.addChild(text)
+        }
+        do {
+            try await SampleLottie.installCat(on: mixer)
+        } catch {
+            logger.warn(error)
+        }
     }
 
     private func startVolumeMonitoring() {
@@ -628,6 +642,7 @@ extension PublishViewModel: MTHKViewRepresentable.PreviewSource {
         Task { @MainActor in
             self.mtView = view
             if isMixerReady {
+                view.setDynamicRangeMode(await mixer.dynamicRangeMode)
                 await mixer.addOutput(view)
             }
         }

@@ -6,15 +6,17 @@ permissions:
   pull-requests: write
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Danger compares the PR head and base using their Git history.
+          fetch-depth: 0
       - name: Select Xcode version
-        run: sudo xcode-select -s '/Applications/Xcode_26.6.app'
+        run: /usr/bin/ruby scripts/with_xcode.rb --github-env
       - name: Setup Ruby
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true
@@ -26,7 +28,6 @@ jobs:
         id: review
         timeout-minutes: 20
         env:
-          DANGER_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SWIFT_BACKTRACE: interactive=no
           NSUnbufferedIO: 'YES'
           # Catch blocking calls that would exhaust Swift's cooperative executor.
@@ -48,3 +49,9 @@ jobs:
             test-results/review.log
           retention-days: 14
           if-no-files-found: error
+      - name: Run Danger
+        # Fork PRs have a read-only token and Danger posts a PR comment.
+        if: steps.review.outcome == 'success' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+        env:
+          DANGER_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bundle exec danger --verbose --danger_id=danger --dangerfile=Dangerfile
