@@ -32,6 +32,36 @@ import VideoToolbox
         #expect(times == [1, 2])
     }
 
+    @Test func invalidVideoSessionRecoversWithoutMediaResetNotification() async throws {
+        let codec = VideoCodec()
+        codec.settings.videoSize = CGSize(width: 320, height: 240)
+        let output = codec.outputStream
+        codec.startRunning()
+        defer { codec.stopRunning() }
+
+        codec.append(try makeVideo(at: 1))
+        let firstSession = try #require(codec.session) as! VTCompressionSession
+        #expect(VTCompressionSessionCompleteFrames(firstSession, untilPresentationTimeStamp: .invalid) == noErr)
+
+        // Reproduce a synchronous VT invalid-session error without posting a notification.
+        VTCompressionSessionInvalidate(firstSession)
+        codec.append(try makeVideo(at: 2))
+        #expect(codec.session == nil)
+        #expect(codec.isRunning)
+
+        codec.append(try makeVideo(at: 3))
+        let recoveredSession = try #require(codec.session) as! VTCompressionSession
+        #expect(firstSession !== recoveredSession)
+        #expect(VTCompressionSessionCompleteFrames(recoveredSession, untilPresentationTimeStamp: .invalid) == noErr)
+        codec.stopRunning()
+
+        var times: [Double] = []
+        for await sample in output {
+            times.append(sample.presentationTimeStamp.seconds)
+        }
+        #expect(times == [1, 3])
+    }
+
     @Test func audioRecoveryRecreatesConverterForUnchangedFormat() async throws {
         let codec = AudioCodec()
         let output = codec.outputStream
