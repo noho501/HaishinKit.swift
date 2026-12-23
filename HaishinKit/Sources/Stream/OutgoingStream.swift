@@ -69,6 +69,14 @@ package final class OutgoingStream {
     package init() {
     }
 
+    /// Recreates codecs lazily while preserving the publishing tasks and queues.
+    /// Must run on the same actor that appends samples.
+    package func resetCodecs() {
+        guard isRunning else { return }
+        videoCodec.resetSession()
+        audioCodec.resetConverter()
+    }
+
     /// Appends a sample buffer for publish.
     package func append(_ sampleBuffer: CMSampleBuffer) {
         switch sampleBuffer.formatDescription?.mediaType {

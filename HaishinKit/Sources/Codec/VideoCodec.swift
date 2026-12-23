@@ -76,6 +76,14 @@ final class VideoCodec {
         }
     }
 
+    /// Called by the owning stream actor after media services reset. Keep the
+    /// output continuation and timeline alive; the next frame creates a new session.
+    func resetSession() {
+        session = nil
+        invalidateSession = true
+        outputFormat = nil
+    }
+
     func makeImageBufferAttributes(_ mode: VTSessionMode) -> [NSString: AnyObject]? {
         switch mode {
         case .compression:
