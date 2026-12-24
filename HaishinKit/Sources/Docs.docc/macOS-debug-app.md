@@ -14,19 +14,29 @@ language preference.
 ## Publish and inspect
 
 Use **Publish** for a camera preview, screen sharing, scene overlay editing,
-frame-rate changes, and monochrome effects. **Encoder** controls set the output
-resolution, codec, video/audio target bitrates, and hardware encoding for the
-next publishing session. **Settings** contains audio format, bitrate mode, and
-low-latency options.
+frame-rate changes, and monochrome effects. Choose **Add output** for each
+RTMP/RTMPS, SRT caller, or WHIP destination. Each row owns its connection and
+**Encoder** settings: resolution, codec, video/audio target bitrates, output FPS,
+RTMP audio format, bitrate mode, low latency, and hardware encoding. SRT uses AAC;
+WHIP uses Opus and H.264 Baseline. **Settings** supplies initial defaults for the
+first row. Outputs encode independently and resource use grows with their number.
+
+Use **Start output** or **Stop output** on a row. Stop a row before removing it;
+other rows keep their connections and settings. **Stop live outputs** remains
+available across the inspector panels. Connection attempts cannot always be
+canceled by the transport SDK; leave Publish to detach all outputs and stop
+capture. A pending connection can still delay completing shutdown or reopening
+Publish. Encoder settings are read-only while the row is active, but the
+**Encoder** disclosure remains available for inspecting them.
 
 For HDR publishing, enable **MediaMixer → Mixer HDR (HLG)** and select
-**Encoder → Video codec → HEVC Main10 (HDR)** before going live. The mixer
-switch controls 10-bit HLG scene mixing and preview; native camera HDR capture
-depends on the device. The encoder choice selects the HEVC Main10 profile for
-the next stream. The app shows a configuration message and disables **Go live**
-when the mixer and encoder dynamic ranges differ. Enhanced RTMP HDR also
-requires a compatible server and player. Both controls are locked during a
-broadcast; HDR can be previewed while disconnected.
+**Encoder → Video codec → HEVC Main10 (HDR)** for each intended HDR output before
+starting it. The mixer switch controls shared 10-bit HLG scene mixing and preview;
+native camera HDR capture depends on the device. Every output codec must match
+the mixer's dynamic range. The app shows a configuration message and disables
+**Start output** for incompatible rows. Enhanced RTMP HDR also requires a
+compatible server and player. Mixer HDR is locked while any output is active;
+HDR can be previewed while disconnected.
 
 Both **Publish** and **Playback** offer **MTHKView** (Metal) and
 **PiPView** (sample-buffer display) below the preview. With either renderer,
@@ -150,7 +160,7 @@ In **Publish → VQMetrix**, choose **Capture preview sample** while the preview
 running. The app captures 45 composed frames, normalized to a 640 × 360,
 15 fps, limited-range BT.709 reference. Capture spacing uses a monotonic arrival
 clock; source timestamps do not control the sampling interval. It replays those exact pixels through
-an offline encoder using **Evaluation codec** and the **Encoder** video bitrate. Resolution,
+an offline encoder using **Evaluation codec** and the first output row’s video bitrate. Resolution,
 frame rate, codec, and hardware selection in the live encoder controls do not apply to
 this offline encoder. Audio is excluded, and this comparison does not measure
 network effects or the exact live encoded bitstream.
@@ -197,3 +207,44 @@ The first release containing this updater requires a manual installation.
 **Configuration → Licenses** contains searchable, selectable license text and
 source-availability notices for the components used by the app. These notices
 are available offline and follow the dependencies resolved for that build.
+
+## Local MCP streaming verification
+
+The ordinary macOS sample links the optional
+[MCPHaishinKit package](https://github.com/HaishinKit/MCPHaishinKit).
+The Xcode project pins a tested development commit; no MCP release tag is required
+and no adjacent checkout is needed. The workspace's local HaishinKit SDK overrides
+the package's published SDK dependency while developing the example. Core SDK
+platform minimums are unchanged; the macOS sample already requires a newer OS.
+
+Both Debug and Release sample configurations start an authenticated IPv4-loopback
+endpoint on port 18081. **Debug → MCP** shows the endpoint and token-copy control.
+The token changes with a new sample window. Only one window can bind this fixed
+port at once; another window displays a listener error and keeps its own media
+models. No token is logged. An explicit `--mcp-config PRIVATE_PATH` launch option
+exports configuration for local test clients; keep that file private and delete it
+when finished. The package does not start capture or request permissions itself.
+
+The sample tools mirror Android: `sample_open_stream`, `sample_configure_stream`,
+`sample_set_source`, `sample_start_stream`, `sample_stop_stream`,
+`sample_stream_status`, `sample_record_signal`, `sample_read_signal_recording`,
+`sample_measure_playback`, and `capture_frame`. Inspect tool schemas for exact
+arguments. Opening Publish through MCP selects the camera-free test source;
+manual navigation retains the normal source choice. Destinations supplied through
+MCP remain in memory without overwriting saved preferences. HTTP bearer signaling
+is rejected explicitly because the current Swift HTTP session does not support it.
+
+The test source provides changing 720p30 SDR video and stereo 48 kHz L440/R880 tones
+through the same MediaMixer used by the screen. Test-signal H.264 publishing and
+recording disable B frames; recording uses the normal `StreamRecorder` with H.264
+Baseline/AAC. The source selector and recording button invoke the same model actions
+as MCP. Scene editing is disabled while this temporary source is selected.
+
+Playback measurement is opt-in. Unlike Android's pre-scheduling decoder observer,
+Swift's current public StreamOutput provides paced video and PCM after AudioPlayer
+enqueue. Frame totals, delivery FPS, maximum callback gap, delivery-order PTS
+backsteps, PCM frames/bytes, RMS and complete one-second L440/R880 tone windows are
+available. No physical display, speaker, perceptual A/V sync, decoder identity or
+one-way latency is established; unavailable fields remain null. Stopping preserves
+the snapshot and ignores subsequent callbacks. Verify generated MP4 video changes,
+PCM tones and packet PTS independently before approving it as a common fixture.

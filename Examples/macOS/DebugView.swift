@@ -8,6 +8,7 @@ import SwiftUI
 struct DebugView: View {
     @EnvironmentObject private var preference: PreferenceViewModel
     @AppStorage("macos.debug.verboseLogging") private var verboseLogging = true
+    @ObservedObject var mcp: SampleMcpController
     @Binding var appearance: String
     @State private var serverHost = "127.0.0.1"
     @State private var serverPort = "8889"
@@ -27,6 +28,14 @@ struct DebugView: View {
 
     var body: some View {
         Form {
+            Section("MCP · Local sample control") {
+                Text(mcp.endpoint.isEmpty ? String(localized: "Starting local MCP…") : mcp.endpoint).textSelection(.enabled)
+                SecureField("Bearer token", text: .constant(mcp.token))
+                Button("Copy MCP token") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(mcp.token, forType: .string) }.disabled(mcp.token.isEmpty)
+                Text("Available in Debug and Release. IPv4 loopback only. Capture can expose the visible composition to an authorized client.").font(.caption)
+                if let issue = mcp.issue { Text(issue).foregroundStyle(.red) }
+            }
+
             Section {
                 Picker(String(localized: "Appearance"), selection: $appearance) {
                     Text(String(localized: "System")).tag("system")
@@ -93,7 +102,7 @@ struct DebugView: View {
                         .keyboardShortcut(.cancelAction)
                 }.padding()
                 Divider()
-                PublishView()
+                StandalonePublishView()
             }
             .frame(width: 1000, height: 700)
         }
@@ -101,8 +110,12 @@ struct DebugView: View {
 
     private func applyPreset(_ operation: String) {
         guard let url = endpoint(operation) else { return }
+        if operation == "whip", !mcp.publish.applyPublishingPreset(url) {
+            presetMessage = String(localized: "Wait for the first output to stop before applying a publish preset.")
+            return
+        }
         preference.uri = url.absoluteString
         if operation == "whip" { preference.audioFormat = .opus }
-        presetMessage = String(localized: "Next session: \(url.absoluteString)")
+        presetMessage = operation == "whip" ? String(localized: "First publish output: \(url.absoluteString)") : String(localized: "Next session: \(url.absoluteString)")
     }
 }

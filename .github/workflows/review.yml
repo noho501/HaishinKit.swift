@@ -16,7 +16,7 @@ jobs:
       - name: Select Xcode version
         run: /usr/bin/ruby scripts/with_xcode.rb --github-env
       - name: Setup Ruby
-        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true
@@ -55,3 +55,22 @@ jobs:
         env:
           DANGER_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bundle exec danger --verbose --danger_id=danger --dangerfile=Dangerfile
+
+  macos-sample:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    env:
+      SWIFT_BACKTRACE: interactive=no
+      LIBDISPATCH_COOPERATIVE_POOL_STRICT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select Xcode version
+        run: /usr/bin/ruby scripts/with_xcode.rb --github-env
+      - name: Build macOS sample Debug and Release
+        run: |
+          xcodebuild -workspace Examples/Examples.xcworkspace -scheme 'Example macOS' -configuration Debug -destination 'generic/platform=macOS' -derivedDataPath build/macos-mcp ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -workspace Examples/Examples.xcworkspace -scheme 'Example macOS' -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build/macos-mcp ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+      - name: Test macOS sample models without device input
+        run: /usr/bin/ruby Examples/Tests/macos_mcp_models.rb

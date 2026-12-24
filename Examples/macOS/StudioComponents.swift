@@ -10,6 +10,7 @@ struct SessionStatus: View {
 
     var title: String {
         if waiting { return String(localized: "Waiting for sender") }
+        if state == .closing { return String(localized: "Stopping…") }
         if busy { return state == .open ? String(localized: "Stopping…") : String(localized: "Connecting…") }
         switch state {
         case .open: return publishing ? String(localized: "Live") : String(localized: "Playing")
@@ -65,7 +66,7 @@ struct ConnectionFields: View {
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel(String(localized: "Server URL"))
             }
-            if preference.uri.lowercased().hasPrefix("rtmp://") || preference.uri.lowercased().hasPrefix("rtmps://") {
+            if PublishViewModel.usesStreamKey(preference.uri) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(String(localized: "Stream name / key")).font(.callout.weight(.medium))
                     SecureField(String(localized: "Stream name or key"), text: $preference.streamName)
@@ -98,53 +99,47 @@ struct StudioEmptyState: View {
 }
 
 struct MacSettingsView: View {
+    @ObservedObject var publisher: PublishViewModel
+    var appliesMixerSettings = true
+    var showsPublisherControls = false
     @AppStorage("macos.capture.microphoneEnabled") private var microphoneEnabled = false
     @State private var microphoneAccess = AVCaptureDevice.authorizationStatus(for: .audio)
     @EnvironmentObject private var preference: PreferenceViewModel
 
     var body: some View {
         Form {
-            Section(String(localized: "Connection")) {
-                ConnectionFields()
-            }
-            Section {
-                Picker(String(localized: "Audio format"), selection: $preference.audioFormat) {
-                    ForEach(AudioCodecSettings.Format.allCases, id: \.self) { format in
-                        Text(String(describing: format).uppercased()).tag(format)
-                    }
+            if showsPublisherControls {
+                Section(String(localized: "Inputs")) { PublishInputSettings(model: publisher, devices: publisher.captureDevices, recording: publisher.recording) }
+                Section(String(localized: "Canvas and mixer")) {
+                    MixerSettingsView(model: publisher, editor: publisher.sceneEditor)
+                        .disabled(publisher.recording.isActive || publisher.source == .testSignal || publisher.isBusy || publisher.isChangingDynamicRange || publisher.captureIsStarting)
                 }
-                Picker(String(localized: "Bitrate mode"), selection: $preference.bitRateMode) {
-                    ForEach(preference.bitRateModes, id: \.description) { mode in
-                        Text(mode.description).tag(mode)
-                    }
-                }
-                Toggle(String(localized: "Low latency"), isOn: $preference.isLowLatencyRateControlEnabled)
-            } header: {
-                Text(String(localized: "Publishing"))
-            } footer: {
-                Text(String(localized: "Changes apply to the next session. AAC and average bitrate are a good starting point."))
             }
-            Section(String(localized: "Capture")) {
-                Toggle(String(localized: "Enable microphone"), isOn: $microphoneEnabled)
-                if microphoneEnabled && microphoneAccess != .authorized {
-                    Button(String(localized: "Request microphone access")) {
-                        Task {
-                            _ = await AVCaptureDevice.requestAccess(for: .audio)
-                            microphoneAccess = AVCaptureDevice.authorizationStatus(for: .audio)
+            if !showsPublisherControls {
+                Section(String(localized: "Capture")) {
+                    Toggle(String(localized: "Enable primary audio input (track 0)"), isOn: $microphoneEnabled)
+                    Text(String(localized: "Additional audio inputs are controlled in Publish → Inputs."))
+                        .foregroundStyle(.secondary)
+                    if microphoneEnabled && microphoneAccess != .authorized {
+                        Button(String(localized: "Request microphone access")) {
+                            Task {
+                                _ = await AVCaptureDevice.requestAccess(for: .audio)
+                                microphoneAccess = AVCaptureDevice.authorizationStatus(for: .audio)
+                            }
                         }
+                        Text(String(localized: "If access was denied, enable this app in System Settings → Privacy & Security → Microphone."))
+                            .foregroundStyle(.secondary)
                     }
-                    Text(String(localized: "If access was denied, enable this app in System Settings → Privacy & Security → Microphone."))
+                    Picker(String(localized: "Audio input capture"), selection: Binding(
+                        get: { preference.audioCaptureMode == .audioEngine },
+                        set: { preference.audioCaptureMode = $0 ? .audioEngine : .audioSource }
+                    )) {
+                        Text(String(localized: "Audio Engine (recommended)")).tag(true)
+                        Text("AVCaptureSession").tag(false)
+                    }
+                    Text(String(localized: "Applied when the publisher opens. Audio Engine keeps audio input separate from camera capture."))
                         .foregroundStyle(.secondary)
                 }
-                Picker(String(localized: "Microphone capture"), selection: Binding(
-                    get: { preference.audioCaptureMode == .audioEngine },
-                    set: { preference.audioCaptureMode = $0 ? .audioEngine : .audioSource }
-                )) {
-                    Text(String(localized: "Audio Engine (recommended)")).tag(true)
-                    Text("AVCaptureSession").tag(false)
-                }
-                Text(String(localized: "Applied when the publisher opens. Audio Engine keeps microphone input separate from camera capture."))
-                    .foregroundStyle(.secondary)
             }
             Section { UpdateSettingsView() }
             Section(String(localized: "About")) {
@@ -156,5 +151,8 @@ struct MacSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle(String(localized: "Settings"))
+        .onChange(of: publisher.mixerFPS) { _, value in if appliesMixerSettings { publisher.setMixerFrameRate(value.frameRate) } }
+        .onChange(of: publisher.currentFPS) { _, value in if appliesMixerSettings { publisher.setFrameRate(value.frameRate) } }
+        .onChange(of: publisher.visualEffectItem) { _, value in if appliesMixerSettings { publisher.setVisualEffet(value) } }
     }
 }

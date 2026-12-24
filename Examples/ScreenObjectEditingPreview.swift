@@ -2,6 +2,34 @@ import AVFoundation
 import CoreImage
 import HaishinKit
 import SwiftUI
+#if canImport(PAGHaishinKit)
+import PAGHaishinKit
+import UniformTypeIdentifiers
+
+enum SamplePAGFile {
+    static var editingMessage: String {
+        Locale.current.language.languageCode?.identifier == "ja"
+            ? "PAGはプレビューで移動・拡縮できます。追加 → PAGからファイルを差し替えられます。"
+            : "Move or resize PAG in the preview. Choose Add → PAG to replace its file."
+    }
+    static var persistenceMessage: String {
+        Locale.current.language.languageCode?.identifier == "ja"
+            ? "PAGは一時的なレイヤーです。シーン保存と音声には対応していません。"
+            : "PAG is a temporary layer. Scene saving and audio are unsupported."
+    }
+    static func read(_ url: URL) throws -> Data {
+        guard url.pathExtension.lowercased() == "pag" else { throw CocoaError(.fileReadCorruptFile) }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        let data = try input.read(upToCount: 16 * 1024 * 1024 + 1) ?? Data()
+        guard !data.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        guard data.count <= 16 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+        return data
+    }
+}
+#endif
 
 private enum PreviewInput: Sendable {
     case tap(CGPoint)
@@ -30,6 +58,7 @@ private struct PreviewSelection: Equatable, Sendable {
 
 private struct SelectionTask: Equatable {
     let id: String?
+    let hoveredID: String?
     let size: CGSize
 }
 
@@ -61,6 +90,9 @@ private final class PreviewSceneEditor {
         var hasChanged = false
     }
     private var cornerStart: CornerStart?
+    #endif
+    #if canImport(PAGHaishinKit) && os(iOS)
+    private var pagActive = true
     #endif
     private var resizeEdit: (id: String, rendered: CGRect, requested: CGRect)?
 
@@ -269,6 +301,73 @@ private final class PreviewSceneEditor {
         return id
     }
 
+    #if canImport(PAGHaishinKit) && os(iOS)
+    func addPAG(_ url: URL, at position: CGPoint, replacing id: String?, onError: @escaping @Sendable (any Error) -> Void) async throws -> String {
+        guard pagActive else { throw CancellationError() }
+        let data = try await Task.detached { try SamplePAGFile.read(url) }.value
+        let next = try await PAGScreenObject(data: data, id: id ?? Self.idPrefix + "pag-" + UUID().uuidString, onError: onError)
+        do {
+            try Task.checkCancellation()
+            guard pagActive else { throw CancellationError() }
+        } catch { await next.close(); throw error }
+        let screen = mixer.screen
+        let old = id.flatMap { screen.findById($0) as? PAGScreenObject }
+        // A replacement is not a new insertion if its target was deleted while loading.
+        if id != nil, old == nil { await next.close(); throw CancellationError() }
+        if let old {
+            next.size = old.size
+            next.layoutMargin = old.layoutMargin
+            next.horizontalAlignment = old.horizontalAlignment
+            next.verticalAlignment = old.verticalAlignment
+        }
+        let parent = old?.parent
+        let order = parent.map { ScreenObjectSnapshotFactory().make($0).children } ?? []
+        let following = old.flatMap { previous in order.firstIndex { $0.id == previous.id } }.map { index in
+            order.dropFirst(index + 1).compactMap { parent?.findById($0.id) }
+        } ?? []
+        do {
+            if let parent {
+                try parent.addChild(next)
+                parent.removeChild(old)
+                // Reappend following siblings without suspension to retain the original draw order.
+                for sibling in following {
+                    parent.removeChild(sibling)
+                    try parent.addChild(sibling)
+                }
+            } else {
+                try screen.addChild(next)
+                ScreenObjectEditor(screen: screen).move(
+                    next,
+                    to: CGPoint(x: position.x - next.size.width / 2, y: position.y - next.size.height / 2),
+                    size: next.size
+                )
+            }
+        } catch { next.parent?.removeChild(next); await next.close(); throw error }
+        next.play()
+        await old?.close()
+        guard next.parent != nil else { await next.close(); throw CancellationError() }
+        return next.id
+    }
+
+    func setPAGActive(_ active: Bool) {
+        pagActive = active
+        let screen = mixer.screen
+        for node in ScreenObjectSnapshotFactory().make(screen).children where node.type == "pag" {
+            guard let object = screen.findById(node.id) as? PAGScreenObject else { continue }
+            if active { object.play() } else { object.pause() }
+        }
+    }
+
+    func clearPAG() async {
+        let screen = mixer.screen
+        for node in ScreenObjectSnapshotFactory().make(screen).children where node.type == "pag" {
+            guard let object = screen.findById(node.id) as? PAGScreenObject else { continue }
+            screen.removeChild(object)
+            await object.close()
+        }
+    }
+    #endif
+
     func updateText(id: String, value: String) async {
         let screen = await mixer.screen
         guard let text = screen.findById(id) as? TextScreenObject else { return }
@@ -279,6 +378,14 @@ private final class PreviewSceneEditor {
         let screen = await mixer.screen
         guard let object = screen.findById(id) else { return }
         (object as? AssetScreenObject)?.cancelReading()
+        #if canImport(PAGHaishinKit)
+        if let pag = object as? PAGScreenObject {
+            // Detach before suspension so an in-flight replacement cannot restore this slot.
+            screen.removeChild(pag)
+            await pag.close()
+            return
+        }
+        #endif
         #if canImport(WebKit) && !os(tvOS)
         func stopWebPages(_ node: ScreenObjectSnapshot) {
             (object.findById(node.id) as? WebViewScreenObject)?.stop()
@@ -303,15 +410,24 @@ struct ScreenObjectEditingPreview<Preview: View>: View {
     private let externalSelection: Binding<String?>?
     private let usesInspector: Bool
     private let locksImageAspectRatio: Bool
+    private let hoveredObjectID: String?
     @State private var localFocus: String?
     private var focus: String? {
         get { if let externalSelection { return externalSelection.wrappedValue }; return localFocus }
         nonmutating set { if let externalSelection { externalSelection.wrappedValue = newValue } else { localFocus = newValue } }
     }
     @State private var selection: PreviewSelection?
+    @State private var hoveredSelection: PreviewSelection?
     @State private var inputTask: Task<Void, Never>?
     @State private var insertionPoint: CGPoint?
     @State private var showAddMenu = false
+    #if canImport(PAGHaishinKit) && os(iOS)
+    @Environment(\.scenePhase) private var pagScenePhase
+    @State private var showPAGPicker = false
+    @State private var pagReplacementID: String?
+    @State private var pagImportTask: Task<Void, Never>?
+    @State private var pagViewActive = false
+    #endif
     @State private var editingID: String?
     @State private var showEditor = false
     @State private var text = ""
@@ -325,6 +441,7 @@ struct ScreenObjectEditingPreview<Preview: View>: View {
         selection: Binding<String?>? = nil,
         usesInspector: Bool = false,
         locksImageAspectRatio: Bool = true,
+        hoveredObjectID: String? = nil,
         @ViewBuilder preview: () -> Preview
     ) {
         _editor = State(initialValue: PreviewSceneEditor(mixer: mixer, editAllObjects: usesInspector))
@@ -333,6 +450,7 @@ struct ScreenObjectEditingPreview<Preview: View>: View {
         self.externalSelection = selection
         self.usesInspector = usesInspector
         self.locksImageAspectRatio = locksImageAspectRatio
+        self.hoveredObjectID = hoveredObjectID
         self.preview = preview()
     }
 
@@ -358,6 +476,13 @@ struct ScreenObjectEditingPreview<Preview: View>: View {
                             onSwipe(distance)
                         }
                     }
+                }
+                if let hoveredSelection, hoveredSelection.id == hoveredObjectID, hoveredSelection.id != focus {
+                    Rectangle()
+                        .strokeBorder(.white, lineWidth: 2)
+                        .frame(width: hoveredSelection.bounds.width, height: hoveredSelection.bounds.height)
+                        .offset(x: hoveredSelection.bounds.minX, y: hoveredSelection.bounds.minY)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
                 if let selection, selection.id == focus {
                     Rectangle()
@@ -397,20 +522,30 @@ struct ScreenObjectEditingPreview<Preview: View>: View {
             }
             .coordinateSpace(name: "scenePreview")
             .clipped()
-            .task(id: SelectionTask(id: focus, size: geometry.size)) {
-                guard let focus else {
-                    selection = nil
-                    return
+            .task(id: SelectionTask(id: focus, hoveredID: hoveredObjectID, size: geometry.size)) {
+                let selectedID = focus
+                let hoverID = hoveredObjectID == selectedID ? nil : hoveredObjectID
+                guard selectedID != nil || hoverID != nil else {
+                    selection = nil; hoveredSelection = nil; return
                 }
                 while !Task.isCancelled {
-                    let updated = await editor.selection(id: focus, size: geometry.size, gravity: gravity)
+                    let nextSelection: PreviewSelection?
+                    let nextHover: PreviewSelection?
+                    if let selectedID { nextSelection = await editor.selection(id: selectedID, size: geometry.size, gravity: gravity) }
+                    else { nextSelection = nil }
+                    if let hoverID { nextHover = await editor.selection(id: hoverID, size: geometry.size, gravity: gravity) }
+                    else { nextHover = nil }
                     guard !Task.isCancelled else { return }
-                    selection = updated
-                    try? await Task.sleep(nanoseconds: 33_000_000)
+                    if selection != nextSelection { selection = nextSelection }
+                    if hoveredSelection != nextHover { hoveredSelection = nextHover }
+                    do { try await Task.sleep(nanoseconds: 33_000_000) } catch { return }
                 }
             }
         }
         .confirmationDialog("Add object", isPresented: $showAddMenu, titleVisibility: .visible) {
+            #if canImport(PAGHaishinKit) && os(iOS)
+            Button("PAG…") { pagReplacementID = nil; showPAGPicker = true }
+            #endif
             ForEach(OverlayKind.allCases) { kind in
                 Button(LocalizedStringKey(kind.rawValue)) {
                     guard let position = insertionPoint else { return }
@@ -425,6 +560,45 @@ struct ScreenObjectEditingPreview<Preview: View>: View {
                 }
             }
         }
+        #if canImport(PAGHaishinKit) && os(iOS)
+        .contextMenu {
+            if focus?.contains("pag-") == true { Button("Replace PAG…") { pagReplacementID = focus; showPAGPicker = true } }
+        }
+        .onAppear {
+            pagViewActive = true
+            Task { await editor.setPAGActive(pagScenePhase == .active) }
+        }
+        .onChange(of: pagScenePhase) { phase in
+            if phase != .active { pagImportTask?.cancel(); pagImportTask = nil }
+            Task { await editor.setPAGActive(phase == .active) }
+        }
+        .fileImporter(isPresented: $showPAGPicker, allowedContentTypes: [.data]) { result in
+            guard pagViewActive, pagScenePhase == .active else { return }
+            switch result {
+            case .success(let url):
+                let replacementID = pagReplacementID
+                let position = insertionPoint ?? .zero
+                pagImportTask?.cancel()
+                // Keep document loading separate from the gesture queue, so leaving always cancels it.
+                pagImportTask = Task {
+                    do {
+                        let id = try await editor.addPAG(url, at: position, replacing: replacementID) { error in
+                            Task { @MainActor in errorMessage = error.localizedDescription; showError = true }
+                        }
+                        guard !Task.isCancelled else { return }
+                        focus = id
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        errorMessage = error.localizedDescription
+                        showError = true
+                    }
+                }
+            case .failure(let error): errorMessage = error.localizedDescription; showError = true
+            }
+        }
+        #endif
         .sheet(isPresented: $showEditor) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Edit text").font(.headline)
@@ -453,6 +627,12 @@ struct ScreenObjectEditingPreview<Preview: View>: View {
         }
         .onDisappear {
             inputTask?.cancel()
+            #if canImport(PAGHaishinKit) && os(iOS)
+            pagViewActive = false
+            pagImportTask?.cancel()
+            pagImportTask = nil
+            Task { await editor.clearPAG() }
+            #endif
             #if os(macOS)
             Task { await editor.finishCornerResize() }
             #endif
