@@ -134,6 +134,18 @@ final class AudioCodec {
         } while(outputStatus == .haveData && settings.format != .pcm)
     }
 
+    /// Discard media-server-owned state without finishing the output stream.
+    /// Re-anchor to the next input timestamp so audio preserves the reset gap.
+    func resetConverter() {
+        inputFormat = nil
+        audioConverter = nil
+        ringBuffer = nil
+        inputBuffers.removeAll()
+        outputBuffers.removeAll()
+        inputBuffersCursor = Self.defaultInputBuffersCursor
+        audioTime.reset()
+    }
+
     private func makeInputBuffer() -> AVAudioBuffer? {
         guard let inputFormat else {
             return nil

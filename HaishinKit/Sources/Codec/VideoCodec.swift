@@ -72,8 +72,22 @@ final class VideoCodec {
                 }
             }
         } catch {
+            // Encoder failures can occur without a media-services-reset notification.
+            // Rebuild on the next frame rather than keeping a permanently failed session.
+            if case VTSessionError.failedToConvert(let status) = error,
+               status == kVTVideoEncoderMalfunctionErr || status == kVTInvalidSessionErr {
+                resetSession()
+            }
             logger.warn(error)
         }
+    }
+
+    /// Called by the owning stream actor after media services reset. Keep the
+    /// output continuation and timeline alive; the next frame creates a new session.
+    func resetSession() {
+        session = nil
+        invalidateSession = true
+        outputFormat = nil
     }
 
     func makeImageBufferAttributes(_ mode: VTSessionMode) -> [NSString: AnyObject]? {

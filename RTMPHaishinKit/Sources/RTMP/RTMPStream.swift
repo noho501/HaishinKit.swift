@@ -229,9 +229,12 @@ public actor RTMPStream {
     package lazy var outgoing = OutgoingStream()
     private weak var connection: RTMPConnection?
 
+    private var resendAudioHeader = false
+    private var resendVideoHeader = false
+
     private var audioFormat: AVAudioFormat? {
         didSet {
-            guard audioFormat != oldValue else {
+            guard audioFormat != oldValue || resendAudioHeader else {
                 return
             }
             switch readyState {
@@ -240,6 +243,7 @@ public actor RTMPStream {
                     return
                 }
                 doOutput(oldValue == nil ? .zero : .one, chunkStreamId: .audio, message: message)
+                resendAudioHeader = false
             case .playing:
                 if let audioFormat {
                     audioBuffer = AVAudioCompressedBuffer(format: audioFormat, packetCapacity: 1, maximumPacketSize: 1024 * Int(audioFormat.channelCount))
@@ -254,7 +258,7 @@ public actor RTMPStream {
 
     private var videoFormat: CMFormatDescription? {
         didSet {
-            guard videoFormat != oldValue else {
+            guard videoFormat != oldValue || resendVideoHeader else {
                 return
             }
             switch readyState {
@@ -263,6 +267,7 @@ public actor RTMPStream {
                     return
                 }
                 doOutput(oldValue == nil ? .zero : .one, chunkStreamId: .video, message: message)
+                resendVideoHeader = false
             default:
                 break
             }
@@ -424,6 +429,20 @@ public actor RTMPStream {
             readyState = .idle
             throw error
         }
+    }
+
+    /// Recreates the audio/video encoders after a media-services reset without
+    /// closing the RTMP connection, unpublishing, or resetting stream timestamps.
+    /// Call after the application has reconfigured its audio/capture session.
+    public func resetMediaServices() throws {
+        guard readyState == .publishing else {
+            throw Error.invalidState
+        }
+        outgoing.resetCodecs()
+        // Keep the previous formats so repeated headers use relative timestamp 0,
+        // not an absolute timestamp 0 that would rewind an established RTMP timeline.
+        resendAudioHeader = true
+        resendVideoHeader = true
     }
 
     /// Stops playing or publishing and makes available other uses.
