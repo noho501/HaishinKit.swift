@@ -100,7 +100,13 @@ final class VideoToolboxCodec {
         } catch let error as VTSessionError {
             if case .failedToConvert(let status) = error,
                status == kVTVideoEncoderMalfunctionErr || status == kVTInvalidSessionErr {
+                
                 requestSessionRecreation()
+                NotificationCenter.default.post(
+                    name: Notification.Name("HaishinKit.videoEncoderWillRecover"),
+                    object: nil,
+                    userInfo: ["status": status]
+                )
             }
             throw error
         }
