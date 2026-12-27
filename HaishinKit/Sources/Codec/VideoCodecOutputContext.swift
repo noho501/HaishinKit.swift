@@ -34,6 +34,9 @@ final class VideoCodecOutputContext: @unchecked Sendable {
             guard active else { return }
             statistics?.totalBytes += Int64(bytes)
             statistics?.totalOutputBuffers += 1
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+            statistics?.width = dimensions.width
+            statistics?.height = dimensions.height
             output.yield(sample)
         }
     }

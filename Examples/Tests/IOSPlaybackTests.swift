@@ -251,6 +251,9 @@ private actor PlaybackTestSession: StreamSession {
 }
 
 private actor PlaybackTestStream: StreamConvertible {
+    let videoEncodingStatistics: VideoCodecOutputStatistics? = nil
+    func resetVideoEncoder() {}
+    func resetMediaEncoders() {}
     let readyState: StreamReadyState = .idle
     let audioSettings = AudioCodecSettings.default
     let videoSettings = VideoCodecSettings.default

@@ -97,6 +97,19 @@ final class VideoCodec {
         } catch { logger.warn("Video codec conversion failed:", error) }
     }
 
+    /// Drops the failed session without closing the output sequence or changing settings.
+    func resetEncoder() throws {
+        resetOutputContext()
+        strategy?.invalidate()
+        strategy = nil
+        decodingCodec = nil
+        lastPresentationTime = nil
+        legacy.stopRunning()
+        // Release the old encoder before allocating its replacement. A failed
+        // creation leaves strategy nil so the next input can retry configuration.
+        if running { try configure(settings) }
+    }
+
     func startRunning() { guard !running else { return }; running = true }
     func stopRunning() {
         guard running else { return }

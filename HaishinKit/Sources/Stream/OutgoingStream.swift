@@ -41,6 +41,15 @@ package final class OutgoingStream {
 
     package func setVideoSettings(_ settings: VideoCodecSettings) throws { try videoCodec.configure(settings) }
 
+    package func resetVideoEncoder() throws {
+        try videoCodec.resetEncoder()
+    }
+
+    package func resetMediaEncoders() throws {
+        audioCodec.resetConverter()
+        try videoCodec.resetEncoder()
+    }
+
     /// Specifies the video buffering count.
     package var videoInputBufferCounts = -1
 

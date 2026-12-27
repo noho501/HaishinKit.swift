@@ -61,6 +61,34 @@ import Testing
         #expect(await restartedRead.value == [50])
     }
 
+    @Test func explicitResetPreservesSettingsAndOutputSequence() async throws {
+        let outputs = VideoCodecTestOutputQueue()
+        let factory = VideoCodecCounterTestFactory(identifier: UUID().uuidString, outputs: outputs)
+        try await VideoCodecRegistry.shared.register(factory)
+        let codec = VideoCodec()
+        let settings = VideoCodecSettings(codec: VideoCodecCounterTestFactory.codec, codecFactoryIdentifier: factory.identifier)
+        try codec.configure(settings)
+        let stream = codec.outputStream
+        let reader = Task { var sizes: [Int] = []; for await sample in stream { sizes.append(sample.totalSampleSize) }; return sizes }
+        codec.startRunning()
+        codec.append(try frame(index: 1))
+        outputs.emit(0, sample: try packet(bytes: 10))
+        let generation = codec.encodingStatistics?.generation
+        try codec.resetEncoder()
+        #expect(codec.settings.videoSize == settings.videoSize)
+        #expect(codec.settings.bitRate == settings.bitRate)
+        #expect(codec.settings.maxKeyFrameIntervalDuration == settings.maxKeyFrameIntervalDuration)
+        #expect(codec.settings.expectedFrameRate == settings.expectedFrameRate)
+        #expect(codec.encodingStatistics == nil)
+        codec.append(try frame(index: 2))
+        outputs.emit(0, sample: try packet(bytes: 999))
+        outputs.emit(1, sample: try packet(bytes: 20))
+        #expect(codec.encodingStatistics?.generation != generation)
+        #expect(codec.totalOutputBuffers == 1)
+        codec.stopRunning()
+        #expect(await reader.value == [10, 20])
+    }
+
     @Test func concurrentOutputUsesOneAtomicCounterSnapshot() async throws {
         let outputs = VideoCodecTestOutputQueue()
         let factory = VideoCodecCounterTestFactory(identifier: UUID().uuidString, outputs: outputs)

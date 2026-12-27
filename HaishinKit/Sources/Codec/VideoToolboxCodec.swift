@@ -71,6 +71,10 @@ final class VideoToolboxCodec {
         do {
             inputFormat = sampleBuffer.formatDescription
             if invalidateSession {
+                // Tear down before creating the replacement to avoid overlapping
+                // hardware sessions during recovery or format changes.
+                session = nil
+                invalidateSession = true
                 if sampleBuffer.formatDescription?.isCompressed == true {
                     session = try makeSession(.decompression, self)
                 } else {
@@ -100,12 +104,11 @@ final class VideoToolboxCodec {
         } catch let error as VTSessionError {
             if case .failedToConvert(let status) = error,
                status == kVTVideoEncoderMalfunctionErr || status == kVTInvalidSessionErr {
-                
                 requestSessionRecreation()
                 NotificationCenter.default.post(
-                    name: Notification.Name("HaishinKit.videoEncoderWillRecover"),
+                    name: .videoEncoderWillRecover,
                     object: nil,
-                    userInfo: ["status": status]
+                    userInfo: [VideoEncoderNotificationKey.status: status]
                 )
             }
             throw error

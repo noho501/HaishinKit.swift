@@ -134,6 +134,17 @@ final class AudioCodec {
         } while(outputStatus == .haveData && settings.format != .pcm)
     }
 
+    /// Recreates the converter on fresh input while retaining the output sequence.
+    func resetConverter() {
+        inputFormat = nil
+        audioConverter = nil
+        ringBuffer = nil
+        inputBuffers.removeAll()
+        outputBuffers.removeAll()
+        inputBuffersCursor = Self.defaultInputBuffersCursor
+        audioTime.reset()
+    }
+
     private func makeInputBuffer() -> AVAudioBuffer? {
         guard let inputFormat else {
             return nil

@@ -14,6 +14,11 @@ public protocol StreamConvertible: Actor, MediaMixerOutput {
     /// The video compression properties.
     var videoSettings: VideoCodecSettings { get }
 
+    /// Compressed output counters for this stream, independent of network throughput.
+    /// Nil before an encoding context exists, during decoding, or after stop/reset.
+    /// Read on the stream actor; compare only snapshots from the same generation.
+    var videoEncodingStatistics: VideoCodecOutputStatistics? { get }
+
     /// Sets the bitrate strategy object.
     func setBitRateStrategy(_ bitRateStrategy: (some StreamBitRateStrategy)?)
 
@@ -22,6 +27,22 @@ public protocol StreamConvertible: Actor, MediaMixerOutput {
 
     /// Sets the video compression properties.
     func setVideoSettings(_ videoSettings: VideoCodecSettings) throws
+
+    /// Releases the video encoder and recreates it with the current settings.
+    ///
+    /// Call on the stream actor after a video encoder fault. Keeps the publish
+    /// connection, audio converter and output sequence alive. Buffered frames may
+    /// be dropped. Creation errors are thrown; fresh input can retry creation.
+    /// Does not start a stopped stream or change keyframe/quality settings.
+    func resetVideoEncoder() throws
+
+    /// Releases audio and video encoders after a media-services reset.
+    ///
+    /// Call on the stream actor after restoring the application's audio session
+    /// and capture resources. Keeps the publish connection and output sequences
+    /// alive; converters resume on fresh input with the current settings.
+    /// Video creation errors are thrown. Does not restart capture or a stopped stream.
+    func resetMediaEncoders() throws
 
     /// Sets the sound transform value control.
     func setSoundTransform(_ soundTransfrom: SoundTransform) async
@@ -87,6 +108,18 @@ extension _Stream {
 
     public func setBitRateStrategy(_ bitRateStrategy: (some StreamBitRateStrategy)?) {
         self.bitRateStrategy = bitRateStrategy
+    }
+
+    public var videoEncodingStatistics: VideoCodecOutputStatistics? {
+        outgoing.videoEncodingStatistics
+    }
+
+    public func resetVideoEncoder() throws {
+        try outgoing.resetVideoEncoder()
+    }
+
+    public func resetMediaEncoders() throws {
+        try outgoing.resetMediaEncoders()
     }
 
     public func setVideoInputBufferCounts(_ videoInputBufferCounts: Int) {
