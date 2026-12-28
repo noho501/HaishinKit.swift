@@ -1,13 +1,17 @@
 import AVFoundation
 
 final class AudioCaptureUnit: CaptureUnit {
+    /// Serializes every access to `audioMixer`. Capture outputs already deliver
+    /// microphone buffers on this queue, so other callers must use it too.
     let lockQueue = DispatchQueue(label: "com.haishinkit.HaishinKit.AudioCaptureUnit.lock")
     var mixerSettings: AudioMixerSettings {
         get {
-            audioMixer.settings
+            lockQueue.sync { audioMixer.settings }
         }
         set {
-            audioMixer.settings = newValue
+            // The mixer is only used on `lockQueue`, so handing it over is safe.
+            nonisolated(unsafe) let audioMixer = audioMixer
+            lockQueue.async { audioMixer.settings = newValue }
         }
     }
     var isMonitoringEnabled = false {
@@ -21,7 +25,7 @@ final class AudioCaptureUnit: CaptureUnit {
     }
     var isMultiTrackAudioMixingEnabled = false
     var inputFormats: [UInt8: AVAudioFormat] {
-        return audioMixer.inputFormats
+        return lockQueue.sync { audioMixer.inputFormats }
     }
     var output: AsyncStream<(AVAudioPCMBuffer, AVAudioTime)> {
         AsyncStream<(AVAudioPCMBuffer, AVAudioTime)> { continutation in
@@ -88,13 +92,21 @@ final class AudioCaptureUnit: CaptureUnit {
     #endif
 
     func append(_ track: UInt8, buffer: CMSampleBuffer) {
-        audioMixer.append(track, buffer: buffer)
+        // Adding a new track rebuilds the mixer's audio units, which must not
+        // happen while the microphone thread is rendering through them.
+        nonisolated(unsafe) let audioMixer = audioMixer
+        lockQueue.async {
+            audioMixer.append(track, buffer: buffer)
+        }
     }
 
     func append(_ track: UInt8, buffer: AVAudioBuffer, when: AVAudioTime) {
         switch buffer {
         case let buffer as AVAudioPCMBuffer:
-            audioMixer.append(track, buffer: buffer, when: when)
+            nonisolated(unsafe) let audioMixer = audioMixer
+            lockQueue.async {
+                audioMixer.append(track, buffer: buffer, when: when)
+            }
         default:
             break
         }
