@@ -21,7 +21,6 @@ public final class Screen: ScreenObjectContainerConvertible {
     public static let size = CGSize(width: 1280, height: 720)
 
     private static let lockFlags = CVPixelBufferLockFlags(rawValue: 0)
-    private static let preferredTimescale: CMTimeScale = 1000000000
 
     /// The total of child counts.
     public var childCounts: Int {
@@ -69,6 +68,9 @@ public final class Screen: ScreenObjectContainerConvertible {
             return renderer.synchronizationClock
         }
         set {
+            if renderer.synchronizationClock !== newValue {
+                pendingCapture = nil
+            }
             renderer.synchronizationClock = newValue
         }
     }
@@ -81,7 +83,7 @@ public final class Screen: ScreenObjectContainerConvertible {
             updatePixelBufferPool()
         }
     }
-    private(set) var renderer: (any ScreenRenderer) = ScreenRendererByGPU(dynamicRangeMode: .sdr) {
+    private(set) var renderer = ScreenRendererByGPU(dynamicRangeMode: .sdr) {
         didSet {
             renderer.bounds = oldValue.bounds
             renderer.backgroundColor = oldValue.backgroundColor
@@ -92,9 +94,9 @@ public final class Screen: ScreenObjectContainerConvertible {
             objects.forEach { $0.invalidateLayout() }
         }
     }
-    private(set) var targetTimestamp: TimeInterval = 0.0
     private(set) var videoTrackScreenObject = VideoScreenObject()
-    private var videoCaptureLatency: TimeInterval = 0.0
+    private var videoModeGeneration: UInt64?
+    private var pendingCapture: (track: UInt8, time: CMTime)?
     private(set) var root: ScreenObjectContainer = .init()
     private var outputFormat: CMFormatDescription?
     private let pixelBufferPool = PixelBufferPool()
@@ -115,7 +117,7 @@ public final class Screen: ScreenObjectContainerConvertible {
     public func removeChild(_ child: ScreenObject?) {
         guard let child, child.parent === root else { return }
         root.removeChild(child)
-        (renderer as? ScreenRendererByGPU)?.removeImages(for: child)
+        renderer.removeImages(for: child)
     }
 
     /// Registers a video effect.
@@ -132,7 +134,11 @@ public final class Screen: ScreenObjectContainerConvertible {
         return root.findById(id)
     }
 
-    func append(_ track: UInt8, buffer: CMSampleBuffer) {
+    func append(_ track: UInt8, buffer: CMSampleBuffer, isMainTrack: Bool = false) {
+        // Only the next layout may use this track's exact input time for selection.
+        if isMainTrack, buffer.presentationTimeStamp.isNumeric {
+            pendingCapture = (track, buffer.presentationTimeStamp)
+        }
         let screens: [VideoScreenObject] = root.getScreenObjects()
         for screen in screens where screen.track == track {
             screen.enqueue(buffer)
@@ -144,9 +150,10 @@ public final class Screen: ScreenObjectContainerConvertible {
         try? pixelBufferPool.setAttributes(dynamicRangeMode.makePixelBufferAttributes(size))
     }
 
-    func makeSampleBuffer(_ updateFrame: DisplayLinkTime) -> CMSampleBuffer? {
-        defer {
-            targetTimestamp = updateFrame.targetTimestamp
+    func makeSampleBuffer(presentationTimeStamp: CMTime, duration: CMTime) -> CMSampleBuffer? {
+        defer { pendingCapture = nil }
+        guard self.presentationTimeStamp <= presentationTimeStamp else {
+            return nil
         }
         guard let pixelBuffer = try? pixelBufferPool.makePixelBuffer() else {
             return nil
@@ -165,13 +172,9 @@ public final class Screen: ScreenObjectContainerConvertible {
         if let dictionary = CVBufferCopyAttachments(pixelBuffer, .shouldNotPropagate) {
             CVBufferSetAttachments(pixelBuffer, dictionary, .shouldPropagate)
         }
-        let presentationTimeStamp = CMTime(seconds: updateFrame.timestamp - videoCaptureLatency, preferredTimescale: Self.preferredTimescale)
-        guard self.presentationTimeStamp <= presentationTimeStamp else {
-            return nil
-        }
         self.presentationTimeStamp = presentationTimeStamp
         var timingInfo = CMSampleTimingInfo(
-            duration: CMTime(seconds: updateFrame.targetTimestamp - updateFrame.timestamp, preferredTimescale: Self.preferredTimescale),
+            duration: duration,
             presentationTimeStamp: presentationTimeStamp,
             decodeTimeStamp: .invalid
         )
@@ -186,6 +189,8 @@ public final class Screen: ScreenObjectContainerConvertible {
             return nil
         }
         if let sampleBuffer {
+            renderer.videoCapture = pendingCapture?.track == videoTrackScreenObject.track ? pendingCapture : nil
+            defer { renderer.videoCapture = nil }
             return render(sampleBuffer)
         } else {
             return nil
@@ -209,19 +214,26 @@ public final class Screen: ScreenObjectContainerConvertible {
         return sampleBuffer
     }
 
-    func setVideoCaptureLatency(_ presentationTimeStamp: CMTime) {
-        guard 0 < targetTimestamp else {
-            return
+    // Rendering and the first queued frame can reach ScreenActor in either order.
+    // Preserve preloaded frames on first use and reject late work from an old mode.
+    func prepareVideo(generation: UInt64) -> Bool {
+        if let videoModeGeneration {
+            guard generation >= videoModeGeneration else { return false }
+            if generation == videoModeGeneration { return true }
+            reset()
         }
-        let hostPresentationTimeStamp = presentationTimeStamp.convertTime(from: synchronizationClock)
-        let diff = ceil((targetTimestamp - hostPresentationTimeStamp.seconds) * 10000) / 10000
-        videoCaptureLatency = diff
+        videoModeGeneration = generation
+        return true
     }
 
     func reset() {
+        videoModeGeneration = nil
+        pendingCapture = nil
+        presentationTimeStamp = .zero
         let screens: [VideoScreenObject] = root.getScreenObjects()
         for screen in screens {
             screen.reset()
+            renderer.removeImages(for: screen)
         }
     }
 }

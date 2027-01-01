@@ -54,7 +54,7 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
     public static let defaultSecurePort: Int = 443
     /// The default flashVer is FMLE/3.0 (compatible; FMSc/1.0).
     public static let defaultFlashVer: String = "FMLE/3.0 (compatible; FMSc/1.0)"
-    /// The default chunk size for RTMPConnection.
+    /// The default outbound RTMP chunk payload size, 8 KiB.
     public static let defaultChunkSizeS: Int = 1024 * 8
     /// The default capabilities for RTMPConnection.
     public static let defaultCapabilities: Int = 239
@@ -196,7 +196,10 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
     public let timeout: Int
     /// The RTMP request timeout value. Defaul value is 500 msec.
     public let requestTimeout: UInt64
-    /// The outgoing RTMPChunkSize.
+    /// The maximum outbound RTMP chunk payload size in bytes after connection setup.
+    ///
+    /// Set this value with the initializer's `chunkSize` argument. A Set Chunk Size
+    /// message from the server controls only the chunks received from that server.
     public let chunkSize: Int
     /// The dispatchQos for socket.
     public let qualityOfService: DispatchQoS
@@ -251,15 +254,8 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
             inputBuffer.chunkSize = chunkSizeC
         }
     }
-    private var chunkSizeS = RTMPChunkMessageHeader.chunkSize {
-        didSet {
-            guard chunkSizeS != oldValue else {
-                return
-            }
-            outputBuffer.chunkSize = chunkSizeS
-        }
-    }
     private var operations: [Int: CheckedContinuation<RTMPResponse, any Swift.Error>] = [:]
+    private var isConnecting = false
     private var isClosing = false
     private var inputBuffer = RTMPChunkBuffer()
     private var windowSizeC = RTMPConnection.defaultWindowSizeS {
@@ -271,7 +267,8 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
         }
     }
     private var windowSizeS = RTMPConnection.defaultWindowSizeS
-    private var outputBuffer = RTMPChunkBuffer()
+    // All streams and control messages share the same FIFO for this socket.
+    private nonisolated let output = MediaQueue<(RTMPChunkType, RTMPChunkStreamId, any RTMPMessage)>()
     private let authenticator = RTMPAuthenticator()
     private var networkMonitor: NetworkMonitor?
     private var statusContinuation: AsyncStream<RTMPStatus>.Continuation?
@@ -322,7 +319,7 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
 
     /// Calls a command or method on RTMP Server.
     public func call(_ commandName: String, arguments: (any Sendable)?...) async throws -> RTMPResponse {
-        guard connected else {
+        guard connected, let socket else {
             throw Error.invalidState
         }
         return try await withCheckedThrowingContinuation { continutation in
@@ -336,7 +333,8 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
             )
             Task {
                 try? await Task.sleep(nanoseconds: requestTimeout * 1_000_000)
-                guard let operation = operations.removeValue(forKey: message.transactionId) else {
+                // A replacement socket reuses the same transaction IDs.
+                guard self.socket === socket, let operation = operations.removeValue(forKey: message.transactionId) else {
                     return
                 }
                 operation.resume(throwing: Error.requestTimedOut)
@@ -348,15 +346,14 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
 
     /// Creates a two-way connection to an application on RTMP Server.
     public func connect(_ command: String, arguments: (any Sendable)?...) async throws -> RTMPResponse {
-        guard !isClosing else {
-            throw Error.invalidState
-        }
-        guard !connected else {
+        guard !isClosing, !isConnecting, !connected else {
             throw Error.invalidState
         }
         guard let uri = URL(string: command), let scheme = uri.scheme, let host = uri.host, !host.isEmpty, Self.supportedProtocols.contains(scheme) else {
             throw Error.unsupportedCommand(command)
         }
+        isConnecting = true
+        defer { isConnecting = false }
         self.uri = uri
         self.arguments = arguments
         let secure = uri.scheme == "rtmps" || uri.scheme == "rtmpts"
@@ -366,8 +363,9 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
         chunks.removeAll()
         sequence = 0
         readyState = .uninitialized
+        inputBuffer = RTMPChunkBuffer()
         chunkSizeC = RTMPChunkMessageHeader.chunkSize
-        chunkSizeS = RTMPChunkMessageHeader.chunkSize
+        output.cancel()
         currentTransactionId = Self.connectTransactionId
         socket = RTMPSocket(qualityOfService: qualityOfService, securityLevel: secure ? .negotiatedSSL : .none)
         networkMonitor = await socket?.makeNetworkMonitor()
@@ -385,16 +383,15 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
                     }
                     do {
                         readyState = .versionSent
-                        handshakeStartedAt = await socket.send(handshake.c0c1packet)
                         operations[Self.connectTransactionId] = continutation
-                        for await (data, receivedAt) in await socket.recv() {
+                        handshakeStartedAt = await socket.send(handshake.c0c1packet)
+                        while self.socket === socket {
+                            let (data, receivedAt) = try await socket.recv()
                             guard self.socket === socket else { return }
-                            try await listen(data, receivedAt: receivedAt)
+                            try await listen(data, receivedAt: receivedAt, from: socket)
                         }
-                        // An old receive loop can finish after a reconnect has replaced its socket.
-                        guard self.socket === socket else { return }
-                        try? await close()
                     } catch {
+                        // An old receive loop can finish after a reconnect has replaced its socket.
                         guard self.socket === socket else { return }
                         try? await close()
                     }
@@ -402,7 +399,8 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
             }
             Task {
                 for await event in await networkMonitor.event {
-                    dispatch(event)
+                    guard self.socket === socket else { return }
+                    await dispatch(event)
                 }
             }
             for stream in streams {
@@ -429,7 +427,10 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
                 if status.code == RTMPConnection.Code.connectRejected.rawValue {
                     switch authenticator.makeCommand(command, status: status) {
                     case .success(let command):
+                        self.socket = nil
                         await socket.close()
+                        await networkMonitor.stopRunning()
+                        isConnecting = false
                         return try await connect(command, arguments: arguments)
                     case .failure:
                         throw error
@@ -455,12 +456,9 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
 
         uri = nil
         for stream in streams {
-            if await stream.fcPublishName == nil {
-                _ = try? await stream.close()
-            } else {
-                await stream.deleteStream()
-            }
+            await stream.closeFromConnection()
         }
+        output.cancel()
         await socket?.close()
         await networkMonitor?.stopRunning()
 
@@ -476,17 +474,18 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
         } else {
             statusContinuation?.yield(status)
         }
+        for operation in operations.values {
+            operation.resume(throwing: Error.invalidState)
+        }
+        operations.removeAll()
     }
 
     @discardableResult
-    func doOutput(_ type: RTMPChunkType, chunkStreamId: RTMPChunkStreamId, message: some RTMPMessage) -> Int {
+    nonisolated func doOutput(_ type: RTMPChunkType, chunkStreamId: RTMPChunkStreamId, message: some RTMPMessage) -> Int {
         if logger.isEnabledFor(level: .trace) {
             logger.trace("<<", message)
         }
-        let chunks = Array(outputBuffer.putMessage(type, chunkStreamId: chunkStreamId.rawValue, message: message))
-        Task {
-            await socket?.send(chunks)
-        }
+        output.append((type, chunkStreamId, message))
         return message.payload.count
     }
 
@@ -494,16 +493,17 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
         streams.append(stream)
     }
 
-    private func listen(_ data: Data, receivedAt: DispatchTime) async throws {
+    private func listen(_ data: Data, receivedAt: DispatchTime, from socket: RTMPSocket) async throws {
         switch readyState {
         case .versionSent:
             handshake.put(data)
             guard handshake.hasS0S1Packet else {
                 return
             }
-            await socket?.send(handshake.c2packet())
+            await socket.send(handshake.c2packet())
+            guard self.socket === socket, readyState == .versionSent else { return }
             readyState = .ackSent
-            try await listen(.init(), receivedAt: receivedAt)
+            try await listen(.init(), receivedAt: receivedAt, from: socket)
         case .ackSent:
             handshake.put(data)
             guard handshake.hasS2Packet else {
@@ -518,8 +518,11 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
                 try await close()
                 break
             }
-            await networkMonitor?.startRunning()
+            output.start(on: socket) { socket, item in
+                socket.send(item.0, chunkStreamId: item.1, message: item.2)
+            }
             doOutput(.zero, chunkStreamId: .command, message: message)
+            await networkMonitor?.startRunning()
         case .handshakeDone:
             inputBuffer.put(data)
             var rollbackPosition = inputBuffer.position
@@ -533,8 +536,9 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
                     if let messageHeader = chunks[chunkStreamId] {
                         try inputBuffer.getMessageHeader(chunkType, messageHeader: messageHeader)
                         if let message = messageHeader.makeMessage() {
-                            await dispatch(message, type: chunkType)
                             messageHeader.reset()
+                            await dispatch(message, type: chunkType)
+                            guard self.socket === socket, readyState == .handshakeDone else { return }
                         }
                     }
                 }
@@ -549,7 +553,7 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
         }
     }
 
-    private func dispatch(_ event: NetworkMonitorEvent) {
+    private func dispatch(_ event: NetworkMonitorEvent) async {
         switch event {
         case .status(let report), .publishInsufficientBWOccured(let report):
             if windowSizeS * (sequence + 1) <= report.totalBytesIn {
@@ -561,7 +565,7 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
             break
         }
         for stream in streams {
-            Task { await stream.dispatch(event) }
+            await stream.dispatch(event)
         }
     }
 
@@ -598,8 +602,7 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
                 case "_result":
                     if message.transactionId == Self.connectTransactionId {
                         connected = true
-                        chunkSizeS = chunkSize
-                        doOutput(.zero, chunkStreamId: .control, message: RTMPSetChunkSizeMessage(size: UInt32(chunkSizeS)))
+                        doOutput(.zero, chunkStreamId: .control, message: RTMPSetChunkSizeMessage(size: UInt32(chunkSize)))
                     }
                     responder.resume(returning: response)
                 default:
@@ -617,7 +620,7 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
                     doOutput(.zero, chunkStreamId: .control, message: RTMPUserControlMessage(event: .pong, value: message.value))
                 default:
                     for stream in streams where await stream.id == message.value {
-                        Task { await stream.dispatch(message, type: type) }
+                        await stream.dispatch(message, type: type)
                     }
                 }
             default:
@@ -625,7 +628,7 @@ public actor RTMPConnection: HaishinKit.NetworkConnection {
             }
         } else {
             for stream in streams where await stream.id == message.streamId {
-                Task { await stream.dispatch(message, type: type) }
+                await stream.dispatch(message, type: type)
             }
         }
     }

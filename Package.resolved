@@ -1,5 +1,5 @@
 {
-  "originHash" : "527e0313a63660c38ff80d3dde64629287adae09016ec574c820c0139c971460",
+  "originHash" : "9f3847d3a7e165f2e478d3293b0b096650006afe1b438abbcab96dbe56a9d48b",
   "pins" : [
     {
       "identity" : "libaom-xcframework",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/HaishinKit/libdatachannel-xcframework.git",
       "state" : {
-        "revision" : "dfa7bad6ab64c098aeeb9da0c995d230776ee223",
-        "version" : "0.25.0"
+        "revision" : "2e31cb9ef6993a4ad28048d0cbf3c8901e51b132",
+        "version" : "0.25.1"
       }
     },
     {
@@ -47,30 +47,12 @@
       }
     },
     {
-      "identity" : "lottie-ios",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/airbnb/lottie-ios.git",
-      "state" : {
-        "revision" : "f4db77d7feacba0c2360b84a40c38a6ce8ff399d",
-        "version" : "4.6.1"
-      }
-    },
-    {
       "identity" : "openssl-package",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/krzyzanowskim/OpenSSL-Package.git",
       "state" : {
         "revision" : "a3809db22a45e3ff658377a24da252982a306b9b",
         "version" : "3.6.3000"
-      }
-    },
-    {
-      "identity" : "sparkle",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/sparkle-project/Sparkle",
-      "state" : {
-        "revision" : "ab7d71291238df6e0492143b120c9b696a35f603",
-        "version" : "2.10.1"
       }
     },
     {

@@ -1,23 +1,21 @@
 @preconcurrency import AVFoundation
 
 // MARK: -
-/// An actor represents video and audio recorder.
+/// Records video and PCM audio from a mixer or a stream.
 ///
-/// This actor is compatible with both StreamOutput and MediaMixerOutput. This means it can record the output from MediaMixer in addition to StreamConvertible.
+/// Each recording consumes callbacks in submission order. Use increasing
+/// presentation times per track. The recorder may drop samples while waiting
+/// for all configured tracks, when the real-time writer is busy, or when
+/// timestamps repeat or move backwards. The recorder retains submitted images
+/// and PCM buffers for asynchronous processing. Keep their storage read-only
+/// while retained. Copy audio first if your source reuses its storage.
 ///
 /// ```swift
-///  // An example of recording MediaMixer.
-///  let recorder = StreamRecorder()
-///  let mixer = MediaMixer()
-///  mixer.addOutput(recorder)
-/// ```
-/// ```swift
-///  // An example of recording streaming.
-///  let recorder = StreamRecorder()
-///  let mixer = MediaMixer()
-///  let stream = RTMPStream()
-///  mixer.addOutput(stream)
-///  stream.addOutput(recorder)
+/// let recorder = StreamRecorder()
+/// await mixer.addOutput(recorder)
+/// try await recorder.startRecording()
+/// // Record the running mixer's output.
+/// let url = try await recorder.stopRecording()
 /// ```
 public actor StreamRecorder {
     static let defaultPathExtension = "mp4"
@@ -91,12 +89,16 @@ public actor StreamRecorder {
             self.continuation = continuation
         }
     }
-    /// The recording or not.
+    /// Whether the recorder is active, including while finalizing a file.
     public private(set) var isRecording = false
     /// The the movie fragment interval in sec.
     public private(set) var movieFragmentInterval: Double?
-    public private(set) var videoTrackId: UInt8? = UInt8.max
-    public private(set) var audioTrackId: UInt8? = UInt8.max
+    /// The current video source ID, `UInt8.max` for mixed video, or `nil` for no video.
+    /// The selection can be read synchronously from any executor.
+    nonisolated public var videoTrackId: UInt8? { trackSelection.videoTrackId }
+    /// The current audio selection, readable synchronously from any executor.
+    /// Only `UInt8.max` delivers mixed audio. Source IDs and `nil` disable delivery.
+    nonisolated public var audioTrackId: UInt8? { trackSelection.audioTrackId }
 
     #if os(macOS) && !targetEnvironment(macCatalyst)
     /// The default file save location.
@@ -110,6 +112,9 @@ public actor StreamRecorder {
     }()
     #endif
 
+    nonisolated let samples = MediaQueue<StreamSample>()
+    private nonisolated let trackSelection = MixerTrackSelection()
+    private var isStopping = false
     private var isReadyForStartWriting: Bool {
         guard let writer = writer else {
             return false
@@ -193,9 +198,17 @@ public actor StreamRecorder {
         self.settings = settings
 
         isRecording = true
+        samples.start(on: self) { recorder, sample in
+            if let buffer = recorder.makeSampleBuffer(sample) {
+                recorder.append(buffer)
+            }
+        }
     }
 
-    /// Stops recording.
+    /// Stops accepting input and drains queued callbacks before finalizing the recording.
+    ///
+    /// - Returns: The completed recording’s file URL.
+    /// - Throws: An invalid state error if idle or already stopping, or a writer error on failure.
     ///
     /// ## Example of saving to the Photos app.
     /// ```
@@ -211,10 +224,13 @@ public actor StreamRecorder {
     ///  }
     /// ```
     public func stopRecording() async throws -> URL {
-        guard isRecording else {
+        guard isRecording, !isStopping else {
             throw Error.invalidState
         }
+        isStopping = true
+        await samples.finish()
         defer {
+            isStopping = false
             isRecording = false
             continuation = nil
             self.writer = nil
@@ -227,18 +243,18 @@ public actor StreamRecorder {
             input.markAsFinished()
         }
         await writer.finishWriting()
+        guard writer.status == .completed else {
+            throw Error.failedToFinishWriting(error: writer.error)
+        }
         return writer.outputURL
     }
 
+    /// Selects a mixer track for recording.
+    /// - Parameters:
+    ///   - id: Use `UInt8.max` for mixed output or `nil` to disable delivery. Source IDs select video only.
+    ///   - mediaType: Audio or video. Other media types leave the selection unchanged.
     public func selectTrack(_ id: UInt8?, mediaType: CMFormatDescription.MediaType) {
-        switch mediaType {
-        case .audio:
-            audioTrackId = id
-        case .video:
-            videoTrackId = id
-        default:
-            break
-        }
+        trackSelection.selectTrack(id, mediaType: mediaType)
     }
 
     private func makeOutputURL(_ url: URL?) -> URL {
@@ -252,6 +268,18 @@ public actor StreamRecorder {
                 moviesDirectory.appendingPathComponent(url.path)
         }
         return url.pathExtension.isEmpty ? url.appendingPathComponent(UUID().uuidString).appendingPathExtension(Self.defaultPathExtension) : url
+    }
+
+    // Convert only after the active recording has accepted the callback.
+    // The same consumer processes video so conversion cannot reorder the tracks.
+    func makeSampleBuffer(_ sample: StreamSample) -> CMSampleBuffer? {
+        switch sample {
+        case .video(let buffer):
+            return buffer
+        case .audio(let buffer, let when):
+            guard settings[.audio] != nil else { return nil }
+            return (buffer as? AVAudioPCMBuffer)?.makeSampleBuffer(when)
+        }
     }
 
     func append(_ sampleBuffer: CMSampleBuffer) {
@@ -275,7 +303,7 @@ public actor StreamRecorder {
         }
 
         if input.isReadyForMoreMediaData {
-            // Tasks delivering samples can arrive out of order. Only advance after a successful append.
+            // Reject non-increasing source timestamps. Only advance after a successful append.
             switch mediaType {
             case .audio:
                 guard !audioPresentationTime.isValid || audioPresentationTime < sampleBuffer.presentationTimeStamp else {
@@ -358,32 +386,41 @@ public actor StreamRecorder {
 
 extension StreamRecorder: StreamOutput {
     // MARK: HKStreamOutput
+    /// Queues a stream image for the active recording.
+    /// - Parameters:
+    ///   - stream: The stream providing the image.
+    ///   - video: A video sample whose storage stays read-only while retained.
     nonisolated public func stream(_ stream: some StreamConvertible, didOutput video: CMSampleBuffer) {
-        Task { await append(video) }
+        samples.append(.video(video))
     }
 
+    /// Queues PCM for conversion on the recorder actor. Compressed audio is ignored.
+    /// - Parameters:
+    ///   - stream: The stream providing the audio.
+    ///   - audio: Owned PCM. Copy reusable storage before calling this method.
+    ///   - when: The time of the first audio frame.
     nonisolated public func stream(_ stream: some StreamConvertible, didOutput audio: AVAudioBuffer, when: AVAudioTime) {
-        guard let sampleBuffer = (audio as? AVAudioPCMBuffer)?.makeSampleBuffer(when) else {
-            return
-        }
-        Task { await append(sampleBuffer) }
+        guard audio is AVAudioPCMBuffer else { return }
+        samples.append(.audio(audio, when))
     }
 }
 
 extension StreamRecorder: MediaMixerOutput {
     // MARK: MediaMixerOutput
+    /// Queues a mixer image for the active recording.
+    /// - Parameters:
+    ///   - mixer: The mixer providing the image.
+    ///   - sampleBuffer: A video sample whose storage stays read-only while retained.
     nonisolated public func mixer(_ mixer: MediaMixer, didOutput sampleBuffer: CMSampleBuffer) {
-        Task {
-            await append(sampleBuffer)
-        }
+        samples.append(.video(sampleBuffer))
     }
 
+    /// Queues mixed PCM for conversion on the recorder actor.
+    /// - Parameters:
+    ///   - mixer: The mixer providing the audio.
+    ///   - buffer: Owned PCM. Copy reusable storage before calling this method.
+    ///   - when: The time of the first audio frame.
     nonisolated public func mixer(_ mixer: MediaMixer, didOutput buffer: AVAudioPCMBuffer, when: AVAudioTime) {
-        guard let sampleBuffer = buffer.makeSampleBuffer(when) else {
-            return
-        }
-        Task {
-            await append(sampleBuffer)
-        }
+        samples.append(.audio(buffer, when))
     }
 }

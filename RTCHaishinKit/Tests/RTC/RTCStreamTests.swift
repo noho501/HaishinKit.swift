@@ -117,6 +117,92 @@ import VPXHaishinKit
         await stream.close()
     }
 
+    @Test func previewInputCannotLeakIntoANewSender() async throws {
+        let stream = RTCStream()
+        let output = AudioOutput()
+        await stream.addOutput(output)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 960))
+        pcm.frameLength = 960
+        pcm.floatChannelData?.pointee.update(repeating: 0.25, count: 960)
+        await stream.enqueueThenTransition(pcm, index: 0, to: nil)
+        await stream.enqueueThenTransition(pcm, index: 1, to: .sendonly)
+        await stream.flushInput()
+        #expect(await !stream.hasEncodedInput)
+        await stream.enqueueThenTransition(pcm, index: 2, to: .sendonly)
+        await stream.enqueueThenTransition(pcm, index: 3, to: .sendrecv)
+        await stream.flushInput()
+        await stream.setDirection(.recvonly)
+        await stream.enqueueThenTransition(pcm, index: 4, to: .sendrecv)
+        await stream.enqueueThenTransition(pcm, index: 5, to: .sendrecv)
+        await stream.flushInput()
+        await stream.close()
+        stream.mixer(MediaMixer(captureSessionMode: .manual), didOutput: pcm, when: AVAudioTime(sampleTime: 12 * 960, atRate: 48_000))
+        stream.append(pcm, when: AVAudioTime(sampleTime: 13 * 960, atRate: 48_000))
+        await stream.flushInput()
+        output.times.continuation.finish()
+        var times: [Int64] = []
+        for await time in output.times.stream { times.append(time) }
+        #expect(times == [Int64(4), 5, 6, 7, 10, 11, 12, 13].map { $0 * 960 })
+    }
+
+    private final class AudioOutput: StreamOutput {
+        let times = AsyncStream<Int64>.makeStream()
+        func stream(_ stream: some StreamConvertible, didOutput audio: AVAudioBuffer, when: AVAudioTime) {
+            times.continuation.yield(when.sampleTime)
+        }
+        func stream(_ stream: some StreamConvertible, didOutput video: CMSampleBuffer) {}
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func playbackRestartResetsThePreviousAudioNode() async throws {
+        let stream = RTCStream()
+        let incoming = await stream.incoming
+        let engine = AVAudioEngine()
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
+        let player = AudioPlayer(audioEngine: engine)
+        await stream.setDirection(.recvonly)
+        await stream.attachAudioPlayer(player)
+        let node = try #require(await incoming.audioPlayerNode)
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 960))
+        pcm.frameLength = 960
+        for _ in 0..<3 {
+            await node.enqueue(pcm, when: .init(sampleTime: 0, atRate: 48_000))
+            try #require(await player.isConnected(node))
+            let stop = Task { await incoming.stopRunning() }
+            while await incoming.isRunning { await Task.yield() }
+            await incoming.startRunning()
+            await stop.value
+            #expect(await node.isRunning)
+            #expect(await !player.isConnected(node))
+        }
+        await stream.attachAudioPlayer(nil)
+        await stream.close()
+    }
+
+    @Test func cancelledPlaybackCannotDeliverIntoTheNextRun() async throws {
+        let stream = RTCStream()
+        let output = AudioOutput()
+        await stream.addOutput(output)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 960))
+        pcm.frameLength = 960
+        await stream.setDirection(.recvonly)
+        await stream.setDirection(.inactive)
+        await stream.setDirection(.recvonly)
+        await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await stream.didReceive(pcm, when: .init(sampleTime: 0, atRate: 48_000))
+        }.value
+        await stream.didReceive(pcm, when: .init(sampleTime: 960, atRate: 48_000))
+        output.times.continuation.finish()
+        var received: [Int64] = []
+        for await time in output.times.stream { received.append(time) }
+        #expect(received == [960])
+        await stream.close()
+    }
+
     @Test func decodedRemoteAudioIsNotReencoded() async throws {
         let stream = RTCStream()
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
@@ -126,13 +212,26 @@ import VPXHaishinKit
         await stream.didReceive(buffer, when: AVAudioTime(sampleTime: 0, atRate: 48_000))
         #expect(await !stream.hasEncodedInput)
         // Local microphone input still reaches the outgoing encoder.
-        await stream.append(buffer, when: AVAudioTime(sampleTime: 0, atRate: 48_000))
+        stream.append(buffer, when: AVAudioTime(sampleTime: 0, atRate: 48_000))
+        await stream.flushInput()
         #expect(await stream.hasEncodedInput)
         await stream.close()
     }
 }
 
 private extension RTCStream {
+    func enqueueThenTransition(_ pcm: AVAudioPCMBuffer, index: Int64, to direction: RTCDirection?) async {
+        // Keep the stream actor busy until both inputs have joined the same FIFO.
+        let start = index * 2 * 960
+        mixer(MediaMixer(captureSessionMode: .manual), didOutput: pcm, when: AVAudioTime(sampleTime: start, atRate: 48_000))
+        append(pcm, when: AVAudioTime(sampleTime: start + 960, atRate: 48_000))
+        if let direction {
+            await setDirection(direction)
+        } else {
+            await close()
+        }
+    }
+
     var isSending: Bool { outgoing.isRunning }
     var hasEncodedInput: Bool { outgoing.audioInputFormat != nil }
 }
